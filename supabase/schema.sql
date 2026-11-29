@@ -40,6 +40,9 @@ create policy trip_states_own on public.trip_states for all to authenticated
 
 revoke all on public.trip_profiles, public.trip_states from anon;
 revoke insert, update, delete on public.trip_profiles from authenticated;
+-- explicit grants, for projects where new tables are not opened to signed-in users by default
+grant select on public.trip_profiles to authenticated;
+grant select, insert, update, delete on public.trip_states to authenticated;
 
 -- called by the app after sign-in: creates the profile on first use and stamps last_seen.
 -- The very first account becomes the admin.
