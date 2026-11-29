@@ -1,4 +1,4 @@
--- Big Apple Trip: accounts, saved trips and the admin panel.
+-- Crosstown: accounts, saved trips and the admin panel.
 -- Safe to run more than once. Everything is prefixed trip_ so it can share a project.
 
 create table if not exists public.trip_profiles (

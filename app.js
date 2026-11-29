@@ -1,4 +1,4 @@
-/* Big Apple Trip: a no-build trip planner for New York that works without any key.
+/* Crosstown (formerly Crosstown; storage keys keep the old name so saved trips survive): a no-build trip planner for New York that works without any key.
    Map: Leaflet + OpenStreetMap tiles. Search: Nominatim. Routes: OSRM (routing.openstreetmap.de).
    With a Google Maps key, the map, search autofill and travel times come from Google instead (see below).
    Nearby: Overpass API. Photos: Wikipedia. Events: Ticketmaster Discovery API (free key, optional).
@@ -41,6 +41,7 @@ const P = {
   back: 'M15 18l-6-6 6-6',
   x: 'M6 6l12 12M18 6 6 18',
   bell: 'M6 9a6 6 0 1 1 12 0c0 6.5 3 8 3 8H3s3-1.5 3-8M10 21h4',
+  logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9',
   pin: 'M12 21s-7-6.2-7-12a7 7 0 0 1 14 0c0 5.8-7 12-7 12zM12 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
   clock: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2',
   nav: 'M3 11l18-8-8 18-2-8z',
@@ -1071,7 +1072,8 @@ if (sb) {
     // defer: Supabase forbids calling its API from inside this callback
     setTimeout(() => {
       if (ev === 'PASSWORD_RECOVERY') { recovering = true; go('me', { snap: 'full' }); }
-      if (session?.user) onSignedIn(session.user); else if (ev === 'SIGNED_OUT') onSignedOut();
+      if (session?.user) { showGate(false); onSignedIn(session.user); }
+      else { if (ev === 'SIGNED_OUT') onSignedOut(); showGate(true); }
     }, 0);
   });
   addEventListener('visibilitychange', () => { if (document.hidden && syncT) pushCloud(); });
@@ -1097,8 +1099,15 @@ function accountCard() {
         profile?.is_admin ? el('span', { class: 'tag day' }, 'Admin') : null),
       el('div', { class: profile?.is_admin ? 'two' : '' },
         profile?.is_admin ? el('button', { type: 'button', class: 'btn primary', onclick: () => { prevTab = 'me'; go('admin', { snap: 'full' }); } }, ic('users'), 'Admin panel') : null,
-        el('button', { type: 'button', class: 'btn block', onclick: async () => { await pushCloud(); await sb.auth.signOut(); toast('Signed out'); } }, 'Sign out')));
+        el('button', { type: 'button', class: 'btn block', onclick: async e => { e.currentTarget.disabled = true; await pushCloud(); await sb.auth.signOut(); toast('Signed out'); } }, ic('logout'), 'Sign out')));
   }
+  return null; // signed out: the login page covers the app
+}
+/* ---------- login page ---------- */
+function authForm() {
+  const f = (label, input) => el('label', { class: 'field' }, label, input);
+  const msg = el('p', { class: 'sub', role: 'status' });
+  const say = (t, bad) => { msg.textContent = t; msg.className = bad ? 'err' : 'sub'; };
   let mode = 'in';
   const email = el('input', { type: 'text', autocomplete: 'username', required: true, placeholder: 'For example alex_ny', minlength: '3', maxlength: '20', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false' });
   const pass = el('input', { type: 'password', autocomplete: 'current-password', required: true, minlength: '8', placeholder: 'At least 8 characters' });
@@ -1121,9 +1130,16 @@ function accountCard() {
     if (mode === 'up' && !data.session) return say(data.user && !(data.user.identities || []).length ? 'That username is taken. Try another one.' : 'Accounts are not fully switched on yet. Ask the app owner to turn off email confirmation.', true);
     toast(mode === 'in' ? 'Signed in' : 'Account created');
   } },
-    el('h3', { class: 'sec' }, 'Your account'),
-    el('p', { class: 'sub' }, 'Sign in to save your trip to your account and open it on any phone or computer.'),
     seg, f('Username', email), f('Password', pass), msg, submit, forgot);
+}
+function showGate(on) {
+  const g = $('#gate');
+  if (!g || g.hidden === !on) return;
+  g.hidden = !on;
+  g.replaceChildren(...(on ? [el('div', { class: 'gate-in' },
+    el('div', { class: 'gate-brand' }, el('img', { class: 'gate-logo', src: 'icon.svg', alt: '', width: '76', height: '76' }), el('h1', {}, 'Crosstown'),
+      el('p', {}, 'Plan your days, see what is near you, and get there the easy way.')),
+    authForm())] : []));
 }
 
 /* ---------- admin panel ---------- */
@@ -1234,8 +1250,8 @@ function renderMe() {
   const alerts = el('div', { class: 'card form' }, el('h3', { class: 'sec' }, 'Nearby alerts'),
     el('label', { class: 'switch' }, 'Tell me when I am near a saved place', alertsOn),
     el('div', { class: 'field' }, 'Alert distance', seg),
-    el('button', { type: 'button', class: 'btn', onclick: askNotify }, ic('bell'), 'Allow phone notifications'),
     el('p', { class: 'sub' }, 'Alerts work while the app is open. Add it to your home screen and keep it open while you walk.'));
+  const notif = notifyCard();
 
   const key = el('input', { type: 'text', value: S.settings.tmKey || '', placeholder: 'Paste your free key', autocomplete: 'off' });
   const events = el('div', { class: 'card form' }, el('h3', { class: 'sec' }, 'Events'),
@@ -1254,7 +1270,7 @@ function renderMe() {
       el('label', { class: 'btn filebtn' }, ic('upload'), 'Import', importIn)),
     el('div', { class: 'two' }, el('button', { type: 'button', class: 'btn', onclick: loadSample }, ic('sparkle'), 'Sample trip'), reset));
 
-  box.replaceChildren(el('h2', { class: 'title' }, 'Your trip'), accountCard(), tripForm, share, alerts, events, data);
+  box.replaceChildren(el('h2', { class: 'title' }, 'Your trip'), accountCard(), tripForm, share, alerts, notif, events, data);
 }
 function friendList() {
   return el('div', { class: 'list' }, S.friends.slice().reverse().map(fr => el('div', { class: 'row' },
@@ -1314,14 +1330,50 @@ function checkProximity() {
   b.hidden = false;
   if ('vibrate' in navigator) navigator.vibrate([120, 60, 120]);
   if ('Notification' in window && Notification.permission === 'granted') {
-    const opts = { body: `${fmtDist(d)} away. ${kind}.`, tag: p.id, icon: 'icon.svg' };
-    navigator.serviceWorker?.ready.then(r => r.showNotification(`${p.name} is nearby`, opts)).catch(() => { try { new Notification(`${p.name} is nearby`, opts); } catch (e) {} });
+    notify(`${p.name} is nearby`, { body: `${fmtDist(d)} away. ${kind}.`, tag: p.id });
   }
+}
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const INSTALLED = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+function notify(title, opts) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return false;
+  const o = { icon: 'icon-192.png', badge: 'icon-192.png', ...opts };
+  // phones only allow notifications through the service worker; desktop browsers accept either
+  const direct = () => { try { new Notification(title, o); } catch (e) {} };
+  if (navigator.serviceWorker?.controller || (location.protocol === 'https:' && 'serviceWorker' in navigator)) navigator.serviceWorker.ready.then(r => r.showNotification(title, o)).catch(direct);
+  else direct();
+  return true;
 }
 async function askNotify() {
   if (!('Notification' in window)) { toast('Notifications are not supported here. In-app alerts still work.'); return; }
   const r = await Notification.requestPermission();
   toast(r === 'granted' ? 'Notifications are on' : 'Notifications are off. In-app alerts still work.');
+  if (r === 'granted') notify('Notifications are on', { body: 'You will hear from Crosstown when you are near a saved place.', tag: 'hello' });
+  if (tab === 'me') renderMe();
+}
+function notifyCard() {
+  const has = 'Notification' in window, perm = has ? Notification.permission : 'none';
+  const dot = (cls, t) => el('span', { class: 'tag ' + cls }, ic(cls === 'ok' ? 'check' : 'bell'), t);
+  let state, body;
+  if (!has) {
+    state = dot('', 'Not available');
+    body = IOS && !INSTALLED
+      ? [el('p', { class: 'sub' }, 'On iPhone and iPad, notifications work once the app is on your home screen:'),
+         el('ol', { class: 'steps' }, el('li', {}, 'Tap the Share button in Safari.'), el('li', {}, 'Choose Add to Home Screen.'), el('li', {}, 'Open Crosstown from the home screen and come back here.'))]
+      : [el('p', { class: 'sub' }, 'This browser does not support notifications. The alert banner inside the app still works.')];
+  } else if (perm === 'granted') {
+    state = dot('ok', 'On for this device');
+    body = [el('p', { class: 'sub' }, 'You get a notification when you are near a saved place, even when the app is in the background.'),
+      el('button', { type: 'button', class: 'btn block', onclick: () => { notify('Test from Crosstown', { body: 'Notifications are working on this device.', tag: 'test' }); toast('Test sent'); } }, ic('bell'), 'Send a test')];
+  } else if (perm === 'denied') {
+    state = dot('', 'Blocked');
+    body = [el('p', { class: 'sub' }, IOS ? 'Notifications are blocked. Open Settings, Notifications, Crosstown, and allow them.' : 'Notifications are blocked for this site. Tap the lock icon next to the address, allow notifications, then reload.')];
+  } else {
+    state = dot('', 'Off');
+    body = [el('p', { class: 'sub' }, 'Get a notification on this phone or computer when you are near a saved place.'),
+      el('button', { type: 'button', class: 'btn primary block', onclick: askNotify }, ic('bell'), 'Turn on notifications')];
+  }
+  return el('div', { class: 'card form' }, el('div', { class: 'h-row' }, el('h3', { class: 'sec' }, 'Notifications'), state), ...body);
 }
 
 /* ---------- share location ---------- */
@@ -1396,6 +1448,12 @@ function loadSample() {
 }
 
 /* ---------- boot ---------- */
+if (sb) {
+  // show the login page straight away unless this device already holds a sign-in
+  let held = false; try { held = Object.keys(localStorage).some(k => /^sb-.*-auth-token$/.test(k)); } catch (e) {}
+  if (!held) showGate(true);
+  sb.auth.getSession().then(({ data }) => showGate(!data.session)).catch(() => {});
+}
 (async function loadGoogle() {
   const use = k => { if (k === G.key) return; Object.assign(G, { key: k, tiles: true, places: true, routes: true, sessions: {}, token: null }); routeCache.clear(); setBase(); };
   const fixed = (window.BIGAPPLE_CONFIG || {}).googleKey;

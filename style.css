@@ -319,3 +319,14 @@ button.row{cursor:pointer}
   .chips,.days,.carousel{margin:0 -22px;padding-left:22px;padding-right:22px}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+/* login page */
+.gate{position:fixed;inset:0;z-index:55;overflow:auto;display:flex;background:radial-gradient(120% 70% at 50% -10%,light-dark(#ffe1d6,#3a1c22),transparent 60%),var(--bg);padding:calc(24px + env(safe-area-inset-top,0px)) 18px calc(24px + env(safe-area-inset-bottom,0px))}
+.gate-in{margin:auto;width:100%;max-width:420px;display:flex;flex-direction:column;gap:22px}
+.gate-brand{text-align:center;display:flex;flex-direction:column;align-items:center;gap:8px}
+.gate-logo{width:76px;height:76px;border-radius:22px;box-shadow:0 14px 34px rgba(255,90,60,.35)}
+.gate-brand h1{font-size:30px;font-weight:800;letter-spacing:-.04em;margin:8px 0 0}
+.gate-brand p{color:var(--muted);margin:0;max-width:30ch}
+.gate .card{background:var(--sheet);box-shadow:var(--shadow);padding:18px;border-radius:26px}
+.gate .field input,.gate .seg{background:var(--card)}
+.steps{margin:0;padding-left:20px;color:var(--muted);font-size:14px;display:flex;flex-direction:column;gap:4px}

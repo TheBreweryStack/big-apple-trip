@@ -1,4 +1,4 @@
-# Big Apple Trip
+# Crosstown
 
 A free, no-build web app for planning a New York trip and using it on the street.
 
