@@ -567,7 +567,7 @@ function renderPlan() {
     if (prev) { tl.append(leg(prev, p)); total += haversine(prev, p); }
     tl.append(el('button', { type: 'button', class: 'stop' + (p.done ? ' done' : ''), onclick: () => openDetail(p.id) },
       el('div', { class: 'rail' }, el('span', { class: 'num' }, p.done ? '✓' : n)),
-      el('div', { class: 'scard' }, photoEl(p), el('div', {}, p.time ? el('div', { class: 'time' }, fmtTime(p.time)) : null, el('h4', {}, p.name), el('div', { class: 'sub' }, p.notes || p.blurb || p.address || '')))));
+      el('div', { class: 'scard' }, photoEl(p), el('div', {}, p.time ? el('div', { class: 'time' }, fmtTime(p.time), p.booked ? el('span', { class: 'bk' }, p.guests ? `Booked · ${p.guests}` : 'Booked') : null) : p.booked ? el('div', { class: 'time' }, el('span', { class: 'bk' }, 'Booked, no time yet')) : null, el('h4', {}, p.name), el('div', { class: 'sub' }, p.notes || p.blurb || p.address || '')))));
     prev = p;
   });
   if (H && prev && prev !== H) { tl.append(leg(prev, H)); total += haversine(prev, H); tl.append(hotelRow('Back to your hotel')); }
@@ -648,13 +648,61 @@ function optimizeMenu(day) {
     { icon: 'car', label: 'Best for driving or Uber', fn: () => optimizeDay(day, 'car') }
   ]);
 }
+const isBooked = p => !!(p && p.booked && p.time && p.type !== 'break');
+const toMin = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+const toHM = n => { n = Math.max(0, Math.min(23 * 60 + 55, Math.round(n / 5) * 5)); return `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`; };
+const DWELL = 75, DWELL_BOOKED = 90, BREAK_MIN = 60, DAY_START = 9 * 60; // minutes
+/* Order one stretch of the day (between hotel visits). Confirmed bookings are fixed points in time order; the other
+   stops are slotted in where they add the least travel without making you late for a booking, then each gap is
+   untangled with 2-opt. m is the travel matrix in seconds, node 0 is the hotel when there is one. */
+function planSegment(seg, m, hasHotel, clock0) {
+  const node = p => seg.indexOf(p) + (hasHotel ? 1 : 0);
+  const anchors = seg.filter(isBooked).sort((x, y) => x.time.localeCompare(y.time));
+  const flex = seg.filter(p => !isBooked(p));
+  const travel = (a, b) => (a == null || b == null ? 0 : m[a][b] / 60);
+  // walk the sequence against the clock: returns arrival minutes per stop and how late each booking would be
+  const sim = seq => {
+    let t = clock0, prev = hasHotel ? 0 : null, late = 0; const arr = [];
+    for (const p of seq) {
+      t += travel(prev, node(p)); arr.push(t);
+      if (isBooked(p)) { late += Math.max(0, t - toMin(p.time) - 5); t = Math.max(t, toMin(p.time)) + DWELL_BOOKED; } else t += DWELL;
+      prev = node(p);
+    }
+    return { arr, late, end: t + (hasHotel ? travel(prev, 0) : 0) };
+  };
+  const dist = seq => { let c = 0, prev = hasHotel ? 0 : null; for (const p of seq) { c += travel(prev, node(p)); prev = node(p); } return c + (hasHotel ? travel(prev, 0) : 0); };
+  let seq = anchors.slice();
+  // place far-away stops first so the cheap ones fill in around them
+  const base = hasHotel ? 0 : (anchors[0] ? node(anchors[0]) : null);
+  flex.slice().sort((x, y) => travel(base, node(y)) - travel(base, node(x))).forEach(f => {
+    let best = null;
+    for (let i = 0; i <= seq.length; i++) {
+      const cand = seq.slice(0, i).concat(f, seq.slice(i)), r = sim(cand);
+      const score = r.late * 1000 + dist(cand); // being late for a booking is far worse than extra travel
+      if (!best || score < best.score) best = { score, cand };
+    }
+    seq = best.cand;
+  });
+  // 2-opt inside each gap between bookings (bookings never move)
+  let improved = true;
+  while (improved) {
+    improved = false;
+    for (let i = 0; i < seq.length - 1; i++) for (let j = i + 1; j < seq.length; j++) {
+      if (seq.slice(i, j + 1).some(isBooked)) continue;
+      const cand = seq.slice(0, i).concat(seq.slice(i, j + 1).reverse(), seq.slice(j + 1));
+      if (dist(cand) < dist(seq) - 1e-6 && sim(cand).late <= sim(seq).late) { seq = cand; improved = true; }
+    }
+  }
+  return { seq, ...sim(seq) };
+}
 async function optimizeDay(day, profile) {
   const H = hotelPt();
   const items = dayItems(day);
-  // split at hotel breaks; each segment is optimised on its own
+  // split at hotel breaks; each stretch is planned on its own
   const segs = [[]]; const breaks = [];
   items.forEach(p => { if (p.type === 'break') { breaks.push(p); segs.push([]); } else segs[segs.length - 1].push(p); });
-  toast('Finding the shortest route…');
+  const anyBooked = items.some(isBooked);
+  toast(anyBooked ? 'Planning around your bookings…' : 'Finding the shortest route…');
   const legSum = async seq => { // total time of hotel -> seq -> hotel
     let t = 0;
     for (const seg of seq) { const pts = (H ? [H] : []).concat(seg); if (pts.length < 2) continue; const { m } = await costMatrix(pts, profile); let prev = 0; for (let i = 1; i < pts.length; i++) { t += m[prev][i]; prev = i; } if (H) t += m[prev][0]; }
@@ -662,30 +710,53 @@ async function optimizeDay(day, profile) {
   };
   const before = await legSum(segs);
   let usedReal = true;
-  const newSegs = [];
-  for (const seg of segs) {
-    if (seg.length < 2) { newSegs.push(seg); continue; }
+  const newSegs = [], lateFor = [];
+  // the day starts at 9, or earlier if the first booking needs it
+  const firstBooked = items.filter(isBooked).map(p => toMin(p.time)).sort((a, b) => a - b)[0];
+  let clock = firstBooked != null ? Math.min(DAY_START, firstBooked - 45) : DAY_START;
+  for (let si = 0; si < segs.length; si++) {
+    const seg = segs[si];
     const pts = (H ? [H] : []).concat(seg);
-    const { m, real } = await costMatrix(pts, profile); usedReal = usedReal && real;
-    if (H) newSegs.push(solveLoop(m, seg.length, true, true).map(k => seg[k - 1]));      // node 0 is the hotel
-    else newSegs.push([seg[0], ...solveLoop(m, seg.length - 1, true, false).map(k => seg[k])]); // no hotel: keep first stop as start
+    if (!seg.length) newSegs.push(seg);
+    else if (!anyBooked) {
+      if (seg.length < 2) newSegs.push(seg);
+      else {
+        const { m, real } = await costMatrix(pts, profile); usedReal = usedReal && real;
+        if (H) newSegs.push(solveLoop(m, seg.length, true, true).map(k => seg[k - 1]));      // node 0 is the hotel
+        else newSegs.push([seg[0], ...solveLoop(m, seg.length - 1, true, false).map(k => seg[k])]); // no hotel: keep first stop as start
+      }
+    } else {
+      const { m, real } = await costMatrix(pts, profile); usedReal = usedReal && real;
+      const r = planSegment(seg, m, !!H, clock);
+      newSegs.push(r.seq);
+      r.seq.forEach((p, i) => {
+        if (isBooked(p)) { const late = Math.round(r.arr[i] - toMin(p.time)); if (late > 5) lateFor.push({ p, late }); }
+        else p.time = toHM(r.arr[i]); // estimated arrival, so the day reads in order
+      });
+      clock = r.end;
+    }
+    const br = breaks[si];
+    if (br && anyBooked) { if (br.time && toMin(br.time) > clock) clock = toMin(br.time); else br.time = toHM(clock); clock += BREAK_MIN; }
   }
   const after = await legSum(newSegs);
   const ordered = []; newSegs.forEach((sg, i) => { ordered.push(...sg); if (breaks[i]) ordered.push(breaks[i]); });
   // write back: keep other days in place, put this day's items in the new order where they were
   const slots = S.places.map((p, i) => p.day === day ? i : -1).filter(i => i >= 0);
   slots.forEach((slot, i) => { S.places[slot] = ordered[i]; });
-  save(); renderPlan(); drawDayRoute(); drawPlaces();
   const saved = before - after;
   const how = profile === 'foot' ? 'walking' : 'driving';
-  // keep the same time slots, moved along with the new order (10:00 stays the first stop, and so on)
-  const realOrder = ordered.filter(p => p.type !== 'break');
-  const slotsT = realOrder.map(p => p.time).filter(Boolean).sort();
   let timesOk = true;
-  if (slotsT.length === realOrder.length) realOrder.forEach((p, i) => { p.time = slotsT[i]; });
-  else if (slotsT.length) timesOk = realOrder.filter(p => p.time).every((p, i, a) => i === 0 || p.time >= a[i - 1].time);
-  save(); renderPlan();
-  toast(saved > 60 ? `New order saves about ${fmtDur(saved)} of ${how}${timesOk ? '' : '. Check your times'}` : `This is already the best order for ${how}`);
+  if (!anyBooked) {
+    // keep the same time slots, moved along with the new order (10:00 stays the first stop, and so on)
+    const realOrder = ordered.filter(p => p.type !== 'break');
+    const slotsT = realOrder.map(p => p.time).filter(Boolean).sort();
+    if (slotsT.length === realOrder.length) realOrder.forEach((p, i) => { p.time = slotsT[i]; });
+    else if (slotsT.length) timesOk = realOrder.filter(p => p.time).every((p, i, a) => i === 0 || p.time >= a[i - 1].time);
+  }
+  save(); renderPlan(); drawDayRoute(); drawPlaces();
+  if (lateFor.length) toast(`Tight day: you would reach ${lateFor[0].p.name} about ${lateFor[0].late} min after your booking. Move or drop a stop.`);
+  else if (anyBooked) toast(`Planned around ${items.filter(isBooked).length === 1 ? 'your booking' : 'your bookings'}. Times on other stops are estimates.`);
+  else toast(saved > 60 ? `New order saves about ${fmtDur(saved)} of ${how}${timesOk ? '' : '. Check your times'}` : `This is already the best order for ${how}`);
   if (!usedReal) console.info('Best order used straight-line distances (routing server unavailable).');
 }
 
@@ -863,6 +934,47 @@ function uberEstimate(drive) {
 const uberLink = p => `https://m.uber.com/ul/?${new URLSearchParams({ action: 'setPickup', pickup: 'my_location', 'dropoff[latitude]': p.lat, 'dropoff[longitude]': p.lon, 'dropoff[nickname]': p.name })}`;
 const mapsLink = (p, mode) => `https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lon}&travelmode=${mode}`;
 
+/* booking on a place: confirmed or not, party size, confirmation number, and a PDF or photo of the confirmation */
+const BUCKET = 'trip-bookings';
+function dropFile(f) { if (sb && user && f?.path) sb.storage.from(BUCKET).remove([f.path]).catch(() => {}); }
+async function openFile(f) {
+  const w = window.open('', '_blank'); // opened now so the browser does not block it after the wait
+  const { data, error } = await sb.storage.from(BUCKET).createSignedUrl(f.path, 600);
+  if (error || !data?.signedUrl) { w?.close(); toast('Could not open the file. Check your connection.'); return; }
+  if (w) w.location = data.signedUrl; else location.href = data.signedUrl;
+}
+function bookingBox(p) {
+  const redo = () => { save(); rerender(); };
+  const sw = el('input', { type: 'checkbox', checked: !!p.booked, onchange: e => { p.booked = e.target.checked; if (p.booked && !p.time) toast('Add the booking time so the day can be planned around it'); redo(); } });
+  const kids = [el('label', { class: 'switch' }, 'Booking confirmed', sw)];
+  if (!p.booked) return el('div', { class: 'booking' }, ...kids, el('p', { class: 'sub' }, 'Have a reservation or tickets? Switch this on to add the details.'));
+  const guests = el('input', { type: 'number', min: '1', max: '99', inputmode: 'numeric', value: p.guests || '', placeholder: '2', onchange: e => { const n = parseInt(e.target.value, 10); p.guests = n > 0 ? Math.min(n, 99) : null; redo(); } });
+  const conf = el('input', { type: 'text', maxlength: '60', value: p.conf || '', placeholder: 'Optional', autocomplete: 'off', onchange: e => { p.conf = e.target.value.trim(); save(); } });
+  kids.push(el('div', { class: 'two' }, el('label', { class: 'field' }, 'Guests', guests), el('label', { class: 'field' }, 'Confirmation no.', conf)));
+  if (!p.time) kids.push(el('p', { class: 'err' }, 'Add the booking time above. Best order keeps booked stops at their time.'));
+  else if (p.day) kids.push(el('p', { class: 'sub' }, `Best order keeps this at ${fmtTime(p.time)} and fits your other stops around it.`));
+  else kids.push(el('p', { class: 'sub' }, 'Pick the day above so this booking is planned into it.'));
+  if (p.file) {
+    kids.push(el('div', { class: 'filerow' },
+      el('button', { type: 'button', class: 'txt', onclick: () => openFile(p.file) }, ic(/pdf/i.test(p.file.type) ? 'ticket' : 'pin'), el('span', {}, el('b', {}, p.file.name), el('span', { class: 'sub' }, `${/pdf/i.test(p.file.type) ? 'PDF' : 'Photo'} · ${(p.file.size / 1048576).toFixed(1)} MB · tap to open`))),
+      el('button', { type: 'button', class: 'add', 'aria-label': 'Remove file', onclick: () => { dropFile(p.file); p.file = null; redo(); toast('File removed'); } }, ic('x'))));
+  } else if (sb && user) {
+    const status = el('span', {}, 'Add booking PDF or photo');
+    const input = el('input', { type: 'file', accept: 'application/pdf,image/*', hidden: true, onchange: async e => {
+      const f = e.target.files[0]; if (!f) return;
+      if (f.size > 10 * 1048576) return toast('That file is over 10 MB. Try a smaller one or a screenshot.');
+      if (!/^(application\/pdf|image\/)/.test(f.type)) return toast('Use a PDF or a photo.');
+      status.textContent = 'Uploading…';
+      const ext = (f.name.match(/\.[a-z0-9]{1,5}$/i) || [''])[0].toLowerCase();
+      const path = `${user.id}/${p.id}-${Date.now()}${ext}`;
+      const { error } = await sb.storage.from(BUCKET).upload(path, f, { contentType: f.type, upsert: false });
+      if (error) { status.textContent = 'Add booking PDF or photo'; return toast(/bucket|not found|row-level|policy/i.test(error.message) ? 'Attachments are not switched on yet. The app owner needs to finish one setup step.' : 'Upload failed. ' + error.message); }
+      p.file = { path, name: f.name.slice(0, 80), type: f.type, size: f.size }; redo(); toast('Booking file added');
+    } });
+    kids.push(el('label', { class: 'btn block' }, ic('upload'), status, input));
+  }
+  return el('div', { class: 'booking' }, ...kids);
+}
 async function openDetail(id, refresh) {
   const p = S.places.find(x => x.id === id);
   if (!p) { go(tab); return; }
@@ -879,6 +991,7 @@ async function openDetail(id, refresh) {
   const tags = el('div', { class: 'tags' },
     p.day ? el('span', { class: 'tag day' }, ic('calendar'), dt(p.day).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })) : el('span', { class: 'tag wish' }, ic('heart'), 'Wishlist'),
     p.time ? el('span', { class: 'tag' }, ic('clock'), fmtTime(p.time)) : null,
+    p.booked ? el('span', { class: 'tag ok' }, ic('check'), p.guests ? `Booked for ${p.guests}` : 'Booked') : null,
     p.done ? el('span', { class: 'tag ok' }, ic('check'), 'Visited') : null,
     p.cat ? el('span', { class: 'tag' }, p.cat.replace(/_/g, ' ')) : null);
   const modes = el('div', { class: 'modes' });
@@ -892,7 +1005,7 @@ async function openDetail(id, refresh) {
   const move = dir => { const all = S.places, i = all.indexOf(p), sib = same[same.indexOf(p) + dir]; if (!sib) return; const j = all.indexOf(sib); [all[i], all[j]] = [all[j], all[i]]; save(); rerender(); };
   const del = el('button', { type: 'button', class: 'act', onclick: e => {
     const b = e.currentTarget;
-    if (b.dataset.armed) { S.places = S.places.filter(x => x !== p); delete S.alerted[p.id]; save(); go(prevTab); toast('Removed'); drawPlaces(); return; }
+    if (b.dataset.armed) { if (p.file) dropFile(p.file); S.places = S.places.filter(x => x !== p); delete S.alerted[p.id]; save(); go(prevTab); toast('Removed'); drawPlaces(); return; }
     b.dataset.armed = '1'; b.lastChild.textContent = 'Tap again'; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.lastChild.textContent = 'Remove'; } }, 3000);
   } }, ic('trash'), el('span', {}, 'Remove'));
   box.replaceChildren(hero,
@@ -908,7 +1021,8 @@ async function openDetail(id, refresh) {
       el('button', { type: 'button', class: 'act' + (p.done ? ' on' : ''), onclick: () => { p.done = !p.done; save(); rerender(); toast(p.done ? 'Marked as visited' : 'Marked as not visited'); } }, ic('check'), p.done ? 'Visited' : 'Visited?'),
       del),
     el('div', { class: 'card form' },
-      el('div', { class: 'two' }, el('label', { class: 'field' }, 'Plan for', daySel), el('label', { class: 'field' }, 'Time', time)),
+      el('div', { class: 'two' }, el('label', { class: 'field' }, 'Plan for', daySel), el('label', { class: 'field' }, p.booked ? 'Booking time' : 'Time', time)),
+      bookingBox(p),
       same.length > 1 ? el('div', { class: 'two' },
         el('button', { type: 'button', class: 'btn', disabled: same[0] === p, onclick: () => move(-1) }, 'Move earlier'),
         el('button', { type: 'button', class: 'btn', disabled: same[same.length - 1] === p, onclick: () => move(1) }, 'Move later')) : null,

@@ -351,3 +351,10 @@ body.live .topbar{justify-content:flex-end}
 .meter i{display:block;height:100%;border-radius:99px;background:var(--ok)}
 .usage.warn .meter i{background:#f2a93b}.usage.over .meter i{background:var(--danger)}
 .usage.over .h-row span,.usage.over .sub{color:var(--danger)}
+.booking{display:flex;flex-direction:column;gap:12px;padding:14px;border-radius:18px;background:var(--sheet)}
+.booking .field input{background:var(--card)}
+.bk{display:inline-block;margin-left:8px;padding:2px 8px;border-radius:99px;background:color-mix(in srgb,var(--ok) 16%,transparent);color:var(--ok);font-size:11px;font-weight:800;letter-spacing:0;text-transform:none;vertical-align:middle}
+.filerow{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:14px;background:var(--card)}
+.filerow .txt{flex:1;min-width:0;display:flex;align-items:center;gap:10px;border:0;background:none;text-align:left;padding:0;color:inherit}
+.filerow .txt b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:700}
+.filerow .txt>span{min-width:0}

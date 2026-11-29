@@ -68,3 +68,6 @@ Run `supabase/groups-and-usage.sql` in the Supabase SQL editor (after `schema.sq
 - **Trip groups**: create a group, share its code, and members who turn on sharing see each other live on the map. Positions are only readable by people in the same group and are erased when sharing is switched off.
 - **Live view**: the walking button on the map follows you, keeps the screen on, and points to your next stop.
 - **Google usage** in the admin panel: requests counted by the app this month against Google's free monthly allowances.
+
+## Bookings
+On any place you can switch on **Booking confirmed** and add the time, guest count, confirmation number and a PDF or photo of the confirmation. "Best order" keeps booked stops at their time and fits the other stops around them. Attachments are stored privately per account; run `supabase/bookings.sql` once to create that storage.
