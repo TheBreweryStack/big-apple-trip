@@ -40,7 +40,7 @@ With a Google Maps key the app uses Google for the map, search autofill and trav
 2. Restrict the key: Application restriction "Websites" with your site's address (for example `https://travelapp-puce-nu.vercel.app/*`), and API restriction to the three APIs above. The key is a browser key, so visitors can see it; the restriction is what protects it.
 3. On Vercel: Project, Settings, Environment Variables, add `GOOGLE_MAPS_API_KEY`, then redeploy. The app reads it from `/api/env`. On another host, put the key in `config.js` as `googleKey`.
 
-Google bills per request after a free monthly allowance per API. "Best order" and "Nearby" keep using the free services.
+Google bills per request after a free monthly allowance per API. "Nearby" also uses Google Places with a key. "Best order" keeps using the free service.
 
 ## Limits worth knowing
 - Data is saved only in the browser on that device. Use Export backup to move it.

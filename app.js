@@ -943,16 +943,12 @@ async function findNearby() {
   const out = $('#exploreOut'); if (!out) return;
   const o = nearOrigin() || { ...NYC, label: 'Midtown' };
   out.replaceChildren(el('div', { class: 'spin' }, 'Looking around…'));
-  const R = 900;
-  const q = `[out:json][timeout:20];(${CATS[exploreCat][2].map(s => `${s}["name"](around:${R},${o.lat},${o.lon});`).join('')});out center 80;`;
+  const cat = exploreCat;
   try {
-    const j = await getJSON(API.overpass, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
     const seen = new Set();
-    const res = j.elements.map(e => {
-      const t = e.tags || {};
-      return { name: t.name, lat: e.lat ?? e.center?.lat, lon: e.lon ?? e.center?.lon, cat: (t.tourism || t.amenity || t.leisure || t.shop || t.historic || '').replace(/_/g, ' '), address: [t['addr:housenumber'], t['addr:street']].filter(Boolean).join(' ') };
-    }).filter(r => r.name && r.lat && !seen.has(r.name) && seen.add(r.name))
+    const res = (await nearbyPlaces(cat, o)).filter(r => r.name && r.lat && !seen.has(r.name) && seen.add(r.name))
       .map(r => ({ ...r, d: haversine(o, r) })).sort((a, b) => a.d - b.d).slice(0, 40);
+    if (cat !== exploreCat) return; // another category was tapped meanwhile
     layers.near.clearLayers();
     if (!res.length) { out.replaceChildren(el('p', { class: 'sub' }, 'Nothing found close by. Try another category.')); return; }
     res.forEach(r => L.marker([r.lat, r.lon], { icon: L.divIcon({ className: '', html: '<div class="pin near"><b>•</b></div>', iconSize: [26, 26], iconAnchor: [13, 26] }) }).bindTooltip(escTxt(r.name)).addTo(layers.near));
@@ -966,8 +962,38 @@ async function findNearby() {
     })));
     fit(res.map(r => [r.lat, r.lon]).concat([[o.lat, o.lon]]), 16);
   } catch (e) {
-    out.replaceChildren(el('p', { class: 'err' }, 'The places service is busy. Wait a few seconds and tap the category again.'));
+    if (cat !== exploreCat) return;
+    out.replaceChildren(el('div', { class: 'empty' }, el('p', { class: 'err' }, 'Could not load nearby places just now.'),
+      el('button', { type: 'button', class: 'btn primary', onclick: findNearby }, 'Try again')));
   }
+}
+/* Nearby places: Google Places when a key is set, otherwise OpenStreetMap (Overpass). The free Overpass servers are
+   often busy, so three public mirrors are tried in turn before giving up. */
+const G_TYPES = { sights: ['tourist_attraction', 'museum', 'art_gallery'], food: ['restaurant'], coffee: ['cafe', 'coffee_shop'], bars: ['bar'], parks: ['park'],
+  shops: ['shopping_mall', 'department_store', 'book_store', 'clothing_store', 'gift_shop'] };
+const OVERPASS = [API.overpass, 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
+async function nearbyPlaces(cat, o) {
+  const R = 900;
+  if (gOn('places')) {
+    try {
+      const j = await gFetch('https://places.googleapis.com/v1/places:searchNearby', {
+        body: { includedTypes: G_TYPES[cat], maxResultCount: 20, rankPreference: 'DISTANCE', languageCode: 'en', locationRestriction: { circle: { center: gLL(o), radius: R } } },
+        mask: 'places.displayName,places.location,places.primaryTypeDisplayName,places.shortFormattedAddress' });
+      return (j.places || []).map(p => ({ name: p.displayName?.text, lat: p.location?.latitude, lon: p.location?.longitude, cat: (p.primaryTypeDisplayName?.text || '').toLowerCase(), address: p.shortFormattedAddress || '' }));
+    } catch (e) { if ([401, 403].includes(e.status)) gFail('places', e); else console.warn('Google nearby failed, using the free service', e); }
+  }
+  const q = `[out:json][timeout:20];(${CATS[cat][2].map(s => `${s}["name"](around:${R},${o.lat},${o.lon});`).join('')});out center 80;`;
+  let last;
+  for (const url of OVERPASS) {
+    try {
+      const j = await getJSON(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined });
+      return j.elements.map(e => {
+        const t = e.tags || {};
+        return { name: t.name, lat: e.lat ?? e.center?.lat, lon: e.lon ?? e.center?.lon, cat: (t.tourism || t.amenity || t.leisure || t.shop || t.historic || '').replace(/_/g, ' '), address: [t['addr:housenumber'], t['addr:street']].filter(Boolean).join(' ') };
+      });
+    } catch (e) { last = e; }
+  }
+  throw last;
 }
 async function findEvents() {
   const out = $('#exploreOut'); if (!out) return;
