@@ -309,7 +309,7 @@ button.row{cursor:pointer}
   .sheet{left:16px;right:auto;top:16px;bottom:16px;height:auto;width:430px;border-radius:30px;transform:none!important;touch-action:auto;box-shadow:0 20px 60px rgba(12,14,20,.2)}
   .grab{display:none}
   .sheet-body{padding:22px 22px 104px}
-  .tabbar{left:28px;right:auto;bottom:28px;width:340px}
+  .tabbar{left:28px;right:auto;bottom:28px;width:406px}
   .topbar{left:462px;right:16px;top:16px;max-width:620px}
   .banner{left:462px;right:auto;width:430px;top:82px}
   .actionsheet{left:50%;right:auto;width:430px;transform:translateX(-50%);bottom:auto;top:15vh;animation:fade .25s ease}
