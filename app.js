@@ -1335,7 +1335,8 @@ const CFG = window.BIGAPPLE_CONFIG || {};
 // Accounts are username + password. The sign-in service needs an email-shaped id, so the username is stored as
 // username@<usernameDomain>. No email is ever sent to it, and nobody has to own a real address.
 const UDOM = CFG.usernameDomain || 'travelapp-puce-nu.vercel.app';
-const uname = e => { e = e || ''; return e.endsWith('@' + UDOM) ? e.slice(0, -UDOM.length - 1) : e; };
+const cap = s => (s ? s[0].toUpperCase() + s.slice(1) : s); // names always show with a capital first letter; sign-in stays lower case
+const uname = e => { e = e || ''; return cap(e.endsWith('@' + UDOM) ? e.slice(0, -UDOM.length - 1) : e); };
 const sb = (CFG.supabaseUrl && CFG.supabaseKey && window.supabase) ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey) : null;
 let user = null, profile = null, syncT = null, syncMsg = '', lastSynced = 0, recovering = false;
 const hasTrip = s => !!(s && (s.hotel || (s.places && s.places.length) || (s.trip && s.trip.start) || (s.past && s.past.length) || (s.settings && s.settings.country)));
@@ -1630,7 +1631,7 @@ function friendList() {
 let group = null, members = [], groupErr = '', groupT = null, sharing = false, lastSent = null;
 const shownFriends = () => members.filter(m => !m.me && m.sharing && m.lat != null).map(m => { const t = Date.parse(m.at) || Date.now(); return { name: m.name, lat: m.lat, lon: m.lon, t, stale: Date.now() - t > 5 * 60000 }; });
 function applyGroup(d) {
-  group = d && d.group; members = (d && d.members) || [];
+  group = d && d.group; members = ((d && d.members) || []).map(m => ({ ...m, name: cap(m.name) }));
   const mine = members.find(m => m.me); sharing = !!(mine && mine.sharing);
   drawFriends();
 }
