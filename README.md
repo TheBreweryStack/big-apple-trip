@@ -21,7 +21,7 @@ A free, no-build web app for planning a New York trip and using it on the street
 ## Free services used (no keys)
 | What | Service | Notes |
 |---|---|---|
-| Map tiles | OpenStreetMap | Fine for personal use. For heavy public use switch to a tile provider such as MapTiler or Stadia (free tiers). |
+| Map tiles | CARTO basemaps (OpenStreetMap data), light and dark | Free for light, non-commercial use. Falls back to standard OpenStreetMap tiles. |
 | Search as you type | Photon by komoot (OpenStreetMap) | Free, fair use. |
 | Address lookup | Nominatim (OpenStreetMap) | Max about 1 search per second. |
 | Place photos | Wikipedia API | Free. |

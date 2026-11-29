@@ -160,7 +160,24 @@ async function getJSON(url, opts) { const r = await fetch(url, opts); if (!r.ok)
 
 /* ---------- map ---------- */
 const map = L.map('map', { zoomControl: false, attributionControl: true }).setView([NYC.lat, NYC.lon], 13);
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, subdomains: 'abc', attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map);
+// Basemap: CARTO's clean OpenStreetMap styles (free, no key), light or dark to match the phone.
+// If those tiles cannot load, fall back to the standard OpenStreetMap tiles.
+const OSM_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+const darkMQ = matchMedia('(prefers-color-scheme: dark)');
+let baseLayer = null, osmFallback = false;
+function setBase() {
+  if (baseLayer) baseLayer.remove();
+  $('#map').classList.toggle('osm-fallback', osmFallback);
+  if (osmFallback) baseLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, subdomains: 'abc', attribution: OSM_ATTR });
+  else {
+    let ok = 0, bad = 0;
+    baseLayer = L.tileLayer(`https://{s}.basemaps.cartocdn.com/${darkMQ.matches ? 'dark_all' : 'rastertiles/voyager'}/{z}/{x}/{y}{r}.png`, { maxZoom: 20, subdomains: 'abcd', attribution: `${OSM_ATTR} &copy; <a href="https://carto.com/attributions">CARTO</a>` });
+    baseLayer.on('tileload', () => ok++).on('tileerror', () => { if (++bad >= 4 && !ok && navigator.onLine) { osmFallback = true; setBase(); } });
+  }
+  baseLayer.addTo(map);
+}
+setBase();
+darkMQ.addEventListener('change', setBase);
 const layers = { places: L.layerGroup().addTo(map), near: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), friends: L.layerGroup().addTo(map) };
 let meMarker = null, meCircle = null;
 const escTxt = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -352,17 +369,15 @@ function renderToday() {
     return;
   }
   const meta = el('div', { class: 'meta' });
-  if (days.length) meta.append(el('span', {}, `${shortDate(days[0])} – ${shortDate(days[days.length - 1])}`));
+  if (days.length) meta.append(el('span', {}, `${shortDate(days[0])} – ${shortDate(days[days.length - 1])} · ${days.length} days`));
   if (S.hotel) meta.append(el('span', {}, S.hotel.name));
   hero.append(el('div', { class: 'eyebrow' }, st.label), el('h2', {}, S.trip.name || 'New York'), meta);
 
   const planned = realPlaces().filter(p => p.day).length, wish = S.places.filter(p => !p.day && !p.done).length, done = S.places.filter(p => p.done).length;
-  const stats = el('div', { class: 'stats' },
-    el('div', { class: 'stat' }, el('b', {}, planned), el('span', {}, 'Planned')),
-    el('div', { class: 'stat' }, el('b', {}, wish), el('span', {}, 'Wishlist')),
-    el('div', { class: 'stat' }, el('b', {}, done), el('span', {}, 'Visited')));
+  const stat = (n, l) => el('div', { class: 'stat' }, el('b', {}, n), el('span', {}, l));
+  hero.append(el('div', { class: 'stats' }, stat(planned, 'Planned'), stat(wish, 'Wishlist'), stat(done, 'Visited')));
 
-  const kids = [hero, stats];
+  const kids = [hero];
   // up next
   const o = origin();
   const todayStops = st.day ? dayStops(st.day).filter(p => !p.done) : [];
