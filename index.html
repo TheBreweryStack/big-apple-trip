@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-title" content="Trailhead">
 <title>Trailhead</title>
 <meta name="application-name" content="Trailhead">
-<meta name="description" content="Trailhead: plan your New York trip, see what is near you, and get there the easy way.">
+<meta name="description" content="Trailhead: plan your trip, see what is near you, and get there the easy way.">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="icon" href="icon-192.png" type="image/png" sizes="192x192">
@@ -25,7 +25,7 @@
 
 <!-- floating controls over the map -->
 <div class="topbar">
-  <button id="searchOpen" class="searchpill" type="button"><span data-icon="search"></span><span>Search New York</span></button>
+  <button id="searchOpen" class="searchpill" type="button"><span data-icon="search"></span><span>Search places</span></button>
   <button id="locBtn" class="fab" type="button" aria-label="Show my location" aria-pressed="false"><span data-icon="locate"></span></button>
 </div>
 <div id="alertBanner" class="banner" hidden></div>
@@ -47,11 +47,9 @@
 </section>
 
 <nav class="tabbar" id="tabbar" aria-label="Sections">
-  <button type="button" data-tab="today" aria-current="page"><span data-icon="home"></span>Today</button>
+  <button type="button" data-tab="today" aria-current="page"><span data-icon="home"></span>Home</button>
   <button type="button" data-tab="plan"><span data-icon="calendar"></span>Plan</button>
   <button type="button" data-tab="map"><span data-icon="map"></span>Map</button>
-  <button type="button" data-tab="wish"><span data-icon="heart"></span>Wishlist</button>
-  <button type="button" data-tab="explore"><span data-icon="compass"></span>Explore</button>
   <button type="button" data-tab="me"><span data-icon="user"></span>Trip</button>
 </nav>
 

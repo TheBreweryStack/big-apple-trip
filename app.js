@@ -136,7 +136,8 @@ function haversine(a, b) {
   const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(x));
 }
-function fmtDist(m) { const mi = m / 1609.34; if (mi < 0.1) return `${Math.round(m * 3.281)} ft`; return `${mi < 10 ? mi.toFixed(1) : Math.round(mi)} mi`; }
+const USES_MI = /-(US|GB|LR|MM)$/i.test(navigator.language || '');
+function fmtDist(m) { if (!USES_MI) return m < 1000 ? `${Math.max(10, Math.round(m / 10) * 10)} m` : `${m < 10000 ? (m / 1000).toFixed(1) : Math.round(m / 1000)} km`; const mi = m / 1609.34; if (mi < 0.1) return `${Math.round(m * 3.281)} ft`; return `${mi < 10 ? mi.toFixed(1) : Math.round(mi)} mi`; }
 function fmtDur(s) { const m = Math.max(1, Math.round(s / 60)); if (m < 60) return `${m} min`; return `${Math.floor(m / 60)} h ${m % 60 ? (m % 60) + ' min' : ''}`.trim(); }
 const walkSecs = m => m * GRID / WALK;
 function ago(t) { const m = Math.round((Date.now() - t) / 60000); if (m < 1) return 'just now'; if (m < 60) return `${m} min ago`; const h = Math.round(m / 60); return h < 24 ? `${h} h ago` : `${Math.round(h / 24)} days ago`; }
@@ -161,6 +162,9 @@ const mePt = () => me ? { lat: me.lat, lon: me.lon, label: 'you' } : null;
 let fromMe = false;
 const origin = () => (fromMe && me) ? mePt() : (hotelPt() || mePt());
 const nearOrigin = () => mePt() || hotelPt();
+// The app started as a New York planner. New York extras (skyline, popular list, search area) only show for trips there.
+const anchorPt = () => hotelPt() || mePt() || (S.places[0] ? { lat: S.places[0].lat, lon: S.places[0].lon } : null);
+const inNYC = () => { const a = anchorPt(); return !!a && haversine(a, NYC) < 60000; };
 let toastT;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), 2600); }
 async function getJSON(url, opts) { const r = await fetch(url, opts); if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); }
@@ -234,7 +238,7 @@ async function gSuggest(q, c, lodging, signal) {
   G.token = G.token || (crypto.randomUUID ? crypto.randomUUID() : uid() + uid());
   gCount('autocomplete');
   const j = await gFetch('https://places.googleapis.com/v1/places:autocomplete', { signal, body: {
-    input: q, sessionToken: G.token, includedRegionCodes: ['us'], languageCode: 'en',
+    input: q, sessionToken: G.token, languageCode: 'en',
     locationBias: { circle: { center: gLL(c), radius: 30000 } }, ...(lodging ? { includedPrimaryTypes: ['lodging'] } : {}) } });
   return (j.suggestions || []).map(s => s.placePrediction).filter(Boolean).map(p => ({
     gid: p.placeId, name: p.structuredFormat?.mainText?.text || p.text?.text || q,
@@ -398,17 +402,20 @@ function show(screen) {
   document.querySelectorAll('.screen').forEach(s => (s.hidden = s.dataset.screen !== screen));
   body.scrollTop = 0;
 }
+// Wishlist lives inside Plan and Explore inside Home, so the bar stays at four buttons
+function markTab() { const cur = { wish: 'plan', explore: 'today' }[tab] || tab; document.querySelectorAll('.tabbar button').forEach(b => b.dataset.tab === cur ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')); }
+function planSeg(on) { return el('div', { class: 'seg two-seg' }, [['plan', 'Day by day'], ['wish', 'Wishlist']].map(([k, l]) => el('button', { type: 'button', 'aria-pressed': String(k === on), onclick: () => { if (k !== on) go(k); } }, l))); }
 function go(t, opts = {}) {
   if (t === 'map') { // the Map tab: full map that follows you, like a maps app
     tab = 'map'; selectedId = null; layers.route.clearLayers(); layers.near.clearLayers();
-    document.querySelectorAll('.tabbar button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+    markTab();
     if (!live) setLive(true);
     drawPlaces();
     return;
   }
   if (live) setLive(false);
   if (t !== 'detail' && t !== 'search' && t !== 'admin') { tab = t; selectedId = null; layers.route.clearLayers(); }
-  document.querySelectorAll('.tabbar button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+  markTab();
   if (t !== 'explore') layers.near.clearLayers();
   render(t);
   show(t);
@@ -420,7 +427,6 @@ document.querySelectorAll('.tabbar button').forEach(b => b.addEventListener('cli
   if (b.dataset.tab === 'map' && live) { following = true; if (me) map.setView([me.lat, me.lon], Math.max(map.getZoom(), 17)); else fitAll(); drawLive(); return; }
   if (b.dataset.tab === tab && !selectedId) { setSnap(snap === 'full' ? 'mid' : 'full'); return; }
   go(b.dataset.tab);
-  if (b.dataset.tab === 'explore' && !exploreRan) findNearby();
 }));
 $('#searchOpen').addEventListener('click', () => { prevTab = tab; go('search', { snap: 'full' }); setTimeout(() => $('#q')?.focus(), 350); });
 function rerender() { const vis = document.querySelector('.screen:not([hidden])')?.dataset.screen || tab; if (vis === 'detail') openDetail(selectedId, true); else if (vis !== 'search' && vis !== 'explore' && vis !== 'admin') render(vis); drawPlaces(); drawFriends(); }
@@ -453,7 +459,7 @@ async function pumpPhotos() {
   photoBusy = true;
   const p = photoQueue.shift();
   try {
-    const u = new URLSearchParams({ action: 'query', format: 'json', origin: '*', generator: 'search', gsrsearch: `${p.name} New York`, gsrlimit: '1', prop: 'pageimages|description', piprop: 'thumbnail', pithumbsize: '640' });
+    const u = new URLSearchParams({ action: 'query', format: 'json', origin: '*', generator: 'search', gsrsearch: haversine(p, NYC) < 60000 ? `${p.name} New York` : p.name, gsrlimit: '1', prop: 'pageimages|description', piprop: 'thumbnail', pithumbsize: '640' });
     const j = await getJSON(`${API.wiki}?${u}`);
     const pg = j.query && Object.values(j.query.pages)[0];
     p.img = pg?.thumbnail?.source || '';
@@ -479,32 +485,84 @@ function tripStatus() {
   if (t > days[days.length - 1]) return { label: 'Trip complete', day: days[days.length - 1] };
   return { label: `Day ${days.indexOf(t) + 1} of ${days.length}`, day: t };
 }
+/* ---------- weather (Open-Meteo: free, no key) ---------- */
+const WX = { 0: ['Clear', '☀️'], 1: ['Mostly clear', '🌤️'], 2: ['Partly cloudy', '⛅'], 3: ['Cloudy', '☁️'], 45: ['Fog', '🌫️'], 48: ['Fog', '🌫️'],
+  51: ['Light drizzle', '🌦️'], 53: ['Drizzle', '🌦️'], 55: ['Drizzle', '🌦️'], 56: ['Freezing drizzle', '🌧️'], 57: ['Freezing drizzle', '🌧️'],
+  61: ['Light rain', '🌧️'], 63: ['Rain', '🌧️'], 65: ['Heavy rain', '🌧️'], 66: ['Freezing rain', '🌧️'], 67: ['Freezing rain', '🌧️'],
+  71: ['Light snow', '🌨️'], 73: ['Snow', '🌨️'], 75: ['Heavy snow', '❄️'], 77: ['Snow', '🌨️'], 80: ['Showers', '🌦️'], 81: ['Showers', '🌦️'], 82: ['Heavy showers', '⛈️'],
+  85: ['Snow showers', '🌨️'], 86: ['Snow showers', '🌨️'], 95: ['Thunderstorm', '⛈️'], 96: ['Thunderstorm', '⛈️'], 99: ['Thunderstorm', '⛈️'] };
+const wxCache = new Map();
+const USES_F = /-(US|BS|KY|LR|PW|FM|MH)$/i.test(navigator.language || '');
+function weatherCard(pt, title) {
+  const card = el('div', { class: 'wx' });
+  if (!pt) {
+    card.append(el('div', { class: 'wx-ic' }, '🌤️'), el('div', { class: 'wx-t' }, el('b', {}, 'Local weather'), el('span', {}, 'Turn on location to see the weather and places near you.')),
+      el('button', { type: 'button', class: 'btn primary', onclick: () => { if (watchId == null) startLocation(); } }, ic('locate'), 'Turn on'));
+    return card;
+  }
+  const key = `${pt.lat.toFixed(2)},${pt.lon.toFixed(2)}`, hit = wxCache.get(key);
+  const fill = j => {
+    const c = j.current, d = j.daily, [label, icon] = WX[c.weather_code] || ['Weather', '🌡️'], u = USES_F ? '°F' : '°C';
+    const rain = d.precipitation_probability_max?.[0];
+    card.replaceChildren(el('div', { class: 'wx-ic' }, icon),
+      el('div', { class: 'wx-t' }, el('b', {}, title), el('span', {}, [label, `feels like ${Math.round(c.apparent_temperature)}${u}`, `high ${Math.round(d.temperature_2m_max[0])}° / low ${Math.round(d.temperature_2m_min[0])}°`, rain != null && rain >= 20 ? `${rain}% chance of rain` : ''].filter(Boolean).join(' · '))),
+      el('div', { class: 'wx-temp' }, `${Math.round(c.temperature_2m)}${u}`));
+  };
+  if (hit && Date.now() - hit.t < 20 * 60000) { fill(hit.j); return card; }
+  card.append(el('div', { class: 'wx-ic' }, '🌡️'), el('div', { class: 'wx-t' }, el('b', {}, title), el('span', {}, 'Checking the weather…')));
+  getJSON(`https://api.open-meteo.com/v1/forecast?latitude=${pt.lat.toFixed(3)}&longitude=${pt.lon.toFixed(3)}&current=temperature_2m,apparent_temperature,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=1&timezone=auto${USES_F ? '&temperature_unit=fahrenheit' : ''}`)
+    .then(j => { wxCache.set(key, { t: Date.now(), j }); if (card.isConnected) fill(j); }, () => { if (card.isConnected) card.querySelector('.wx-t span').textContent = 'Weather is not available right now.'; });
+  return card;
+}
+/* places around a brand new user, before they have planned anything */
+let freshCat = 'sights', freshCache = null;
+async function freshNearby(box) {
+  const o = mePt();
+  const chips = el('div', { class: 'chips' }, ['sights', 'food', 'coffee', 'parks'].map(k => el('button', { type: 'button', class: 'chip', 'aria-pressed': String(k === freshCat), onclick: () => { freshCat = k; freshNearby(box); } }, ic(CATS[k][1]), CATS[k][0])));
+  const head = el('div', { class: 'h-row' }, el('h3', { class: 'sec' }, 'Near you'), o ? el('button', { type: 'button', class: 'link', onclick: () => { exploreCat = freshCat; go('explore'); findNearby(); } }, 'See more') : null);
+  if (!o) { box.replaceChildren(head, el('div', { class: 'empty' }, el('p', { class: 'sub' }, 'See sights, food and coffee around you once location is on.'),
+    el('button', { type: 'button', class: 'btn', onclick: () => { if (watchId == null) startLocation(); } }, ic('locate'), 'Use my location'))); return; }
+  const key = `${freshCat}|${o.lat.toFixed(3)},${o.lon.toFixed(3)}`;
+  const draw = res => box.replaceChildren(head, chips, res.length ? resultList(res.slice(0, 6), '') : el('p', { class: 'sub' }, 'Nothing close by in this category. Try another.'));
+  if (freshCache?.key === key) return draw(freshCache.res);
+  box.replaceChildren(head, chips, el('div', { class: 'spin' }, 'Looking around…'));
+  try {
+    const seen = new Set();
+    const res = (await nearbyPlaces(freshCat, o)).filter(r => r.name && r.lat && !seen.has(r.name) && seen.add(r.name)).map(r => ({ ...r, d: haversine(o, r) })).sort((a, b) => a.d - b.d);
+    freshCache = { key, res };
+    if (box.isConnected && key.startsWith(freshCat + '|')) draw(res);
+  } catch (e) { if (box.isConnected) box.replaceChildren(head, chips, el('p', { class: 'sub' }, 'Could not load nearby places just now.')); }
+}
 function renderToday() {
   const box = document.querySelector('[data-screen=today]');
   const days = tripDays(), st = tripStatus();
   const hero = el('div', { class: 'hero' });
-  hero.innerHTML = skyline;
+  if (inNYC()) hero.innerHTML = skyline;
   if (!S.trip.start && !S.hotel && !S.places.length) {
-    hero.append(el('div', { class: 'eyebrow' }, 'Welcome'), el('h2', {}, 'Your New York trip starts here'),
-      el('div', { class: 'meta' }, el('span', {}, 'Plan by day'), el('span', {}, 'Wishlist alerts'), el('span', {}, 'Travel times')));
-    box.replaceChildren(hero,
-      el('div', { class: 'two' },
-        el('button', { type: 'button', class: 'btn primary', onclick: () => go('me', { snap: 'full' }) }, ic('edit'), 'Set up trip'),
-        el('button', { type: 'button', class: 'btn', onclick: loadSample }, ic('sparkle'), 'Try a sample')),
-      sb && !user ? el('button', { type: 'button', class: 'btn block', onclick: () => go('me', { snap: 'full' }) }, ic('user'), 'Sign in or create an account') : null,
-      el('p', { class: 'sub' }, 'Add your dates and hotel, then search for places. Anything not tied to a day goes on your wishlist, and the app nudges you when you walk past one.'));
+    // a new account: nothing planned yet, so start from where the person is
+    const hi = new Date().getHours(), who = user ? uname(user.email) : '';
+    hero.classList.add('fresh'); hero.innerHTML = '';
+    hero.append(el('div', { class: 'eyebrow' }, hi < 12 ? 'Good morning' : hi < 18 ? 'Good afternoon' : 'Good evening'),
+      el('h2', {}, who ? `Where to next, ${who}?` : 'Where to next?'),
+      el('div', { class: 'meta' }, el('span', {}, 'Plan each day, save places for later, and find your way around.')),
+      el('button', { type: 'button', class: 'btn hero-btn', onclick: () => go('me', { snap: 'full' }) }, ic('plus'), 'Create a trip plan'));
+    const near = el('div', {});
+    box.replaceChildren(hero, weatherCard(mePt(), 'Weather near you'), near,
+      el('button', { type: 'button', class: 'link center', onclick: loadSample }, 'Not sure where to start? Load a sample trip'));
+    freshNearby(near);
     return;
   }
   const meta = el('div', { class: 'meta' });
   if (days.length) meta.append(el('span', {}, `${shortDate(days[0])} – ${shortDate(days[days.length - 1])} · ${days.length} days`));
   if (S.hotel) meta.append(el('span', {}, S.hotel.name));
-  hero.append(el('div', { class: 'eyebrow' }, st.label), el('h2', {}, S.trip.name || 'New York'), meta);
+  hero.append(el('div', { class: 'eyebrow' }, st.label), el('h2', {}, S.trip.name || 'Your trip'), meta);
 
   const planned = realPlaces().filter(p => p.day).length, wish = S.places.filter(p => !p.day && !p.done).length, done = S.places.filter(p => p.done).length;
   const stat = (n, l) => el('div', { class: 'stat' }, el('b', {}, n), el('span', {}, l));
   hero.append(el('div', { class: 'stats' }, stat(planned, 'Planned'), stat(wish, 'Wishlist'), stat(done, 'Visited')));
 
   const kids = [hero];
+  if (S.hotel) kids.push(weatherCard(hotelPt(), `Weather at ${S.hotel.name || 'your hotel'}`));
   // up next
   const o = origin();
   const todayStops = st.day ? dayStops(st.day).filter(p => !p.done) : [];
@@ -532,6 +590,8 @@ function renderToday() {
       el('button', { type: 'button', class: 'link', onclick: () => go('wish') }, 'See all')),
     el('div', { class: 'carousel' }, near.slice(0, 8).map(p => pcard(p, no))));
   }
+  kids.push(el('h3', { class: 'sec' }, 'Explore nearby'),
+    el('div', { class: 'chips' }, Object.entries(CATS).map(([k, [label, icon]]) => el('button', { type: 'button', class: 'chip', onclick: () => { exploreCat = k; go('explore'); findNearby(); } }, ic(icon), label))));
   if (shownFriends().length) kids.push(el('h3', { class: 'sec' }, `Friends in ${group?.name || 'your group'}`), friendList());
   box.replaceChildren(...kids);
 }
@@ -549,10 +609,10 @@ function renderPlan() {
   const box = document.querySelector('[data-screen=plan]');
   const days = tripDays();
   const addBtn = () => { prevTab = 'plan'; go('search', { snap: 'full' }); };
-  const head = el('div', { class: 'h-row' }, el('div', {}, el('h2', { class: 'title' }, 'Plan'), el('p', { class: 'sub' }, days.length ? `${days.length} days in New York` : 'Add your dates to plan by day')),
+  const head = el('div', { class: 'h-row' }, el('div', {}, el('h2', { class: 'title' }, 'Plan'), el('p', { class: 'sub' }, days.length ? `${days.length} days` + (S.trip.name ? ` · ${S.trip.name}` : '') : 'Add your dates to plan by day')),
     el('button', { type: 'button', class: 'btn primary', style: 'min-height:40px;padding:0 14px', onclick: addBtn }, ic('plus'), 'Add'));
   if (!days.length) {
-    box.replaceChildren(head, el('div', { class: 'empty' }, el('div', { class: 'big' }, ic('calendar')), el('h3', {}, 'When are you going?'),
+    box.replaceChildren(head, planSeg('plan'), el('div', { class: 'empty' }, el('div', { class: 'big' }, ic('calendar')), el('h3', {}, 'When are you going?'),
       el('p', { class: 'sub' }, 'Set your arrival and leaving dates to get a day-by-day plan.'),
       el('button', { type: 'button', class: 'btn primary', onclick: () => go('me', { snap: 'full' }) }, 'Add dates')));
     return;
@@ -582,7 +642,7 @@ function renderPlan() {
   });
   if (H && prev && prev !== H) { tl.append(leg(prev, H)); total += haversine(prev, H); tl.append(hotelRow('Back to your hotel')); }
   const wishCount = S.places.filter(p => !p.day && !p.done).length;
-  const kids = [head, pills, el('div', { class: 'h-row' }, el('h3', { class: 'sec' }, dayLabel(selDay)),
+  const kids = [head, planSeg('plan'), pills, el('div', { class: 'h-row' }, el('h3', { class: 'sec' }, dayLabel(selDay)),
     stops.length ? el('span', { class: 'sub', style: 'white-space:nowrap' }, `${fmtDist(total * GRID)} · ${fmtDur(walkSecs(total))} on foot`) : null)];
   if (stops.length >= 2) kids.push(el('div', { class: 'two' },
     el('button', { type: 'button', class: 'btn primary', onclick: () => optimizeMenu(selDay) }, ic('sparkle'), 'Best order'),
@@ -804,13 +864,13 @@ function renderWish() {
     el('p', { class: 'sub' }, items.length ? (o ? `Closest to ${o.label} first` : 'Turn on location to sort by distance') : 'Places for any day')),
     el('button', { type: 'button', class: 'btn primary', style: 'min-height:40px;padding:0 14px', onclick: () => { prevTab = 'wish'; go('search', { snap: 'full' }); } }, ic('plus'), 'Add'));
   if (!items.length) {
-    box.replaceChildren(head, el('div', { class: 'empty' }, el('div', { class: 'big', style: 'background:var(--wish-soft);color:var(--wish)' }, ic('heart')), el('h3', {}, 'Save places for any day'),
+    box.replaceChildren(head, planSeg('wish'), el('div', { class: 'empty' }, el('div', { class: 'big', style: 'background:var(--wish-soft);color:var(--wish)' }, ic('heart')), el('h3', {}, 'Save places for any day'),
       el('p', { class: 'sub' }, 'Add spots you would love to see if you are nearby. With location on, the app tells you when you walk close to one.'),
       el('div', { class: 'two', style: 'width:100%' }, el('button', { type: 'button', class: 'btn primary', onclick: () => { prevTab = 'wish'; go('search', { snap: 'full' }); } }, 'Search'),
         el('button', { type: 'button', class: 'btn', onclick: () => { go('explore'); findNearby(); } }, 'Explore'))));
     return;
   }
-  box.replaceChildren(head, el('div', { class: 'grid2' }, items.map(p => pcard(p, o))));
+  box.replaceChildren(head, planSeg('wish'), el('div', { class: 'grid2' }, items.map(p => pcard(p, o))));
 }
 
 /* ---------- SEARCH ---------- */
@@ -834,9 +894,10 @@ function renderSearch() {
   const box = document.querySelector('[data-screen=search]');
   const input = el('input', { id: 'q', type: 'search', placeholder: 'Museums, food, an address…', autocomplete: 'off', enterkeyhint: 'search', 'aria-label': 'Search' });
   const results = el('div', {});
-  const popular = el('div', {}, resultList(POPULAR, 'Popular in New York'));
+  const POP = inNYC() ? POPULAR : [];
+  const popular = el('div', {}, POP.length ? resultList(POP, 'Popular in New York') : el('p', { class: 'sub' }, 'Type a place, a restaurant or an address.'));
   const run = async (q, viaEnter) => {
-    const local = POPULAR.filter(r => r.name.toLowerCase().includes(q.toLowerCase()));
+    const local = POP.filter(r => r.name.toLowerCase().includes(q.toLowerCase()));
     results.replaceChildren(local.length ? resultList(local, 'Top picks') : el('div', { class: 'spin' }, 'Searching…'));
     try {
       const res = await suggest(q);
@@ -868,12 +929,12 @@ function renderSearch() {
 let suggestCtl = null;
 async function suggest(q, extra = {}) {
   suggestCtl?.abort(); suggestCtl = new AbortController();
-  const c = hotelPt() || NYC;
+  const c = anchorPt() || NYC;
   if (gOn('places')) {
     try { return await gSuggest(q, c, extra.osm_tag === 'tourism', suggestCtl.signal); }
     catch (e) { if (e.name === 'AbortError') throw e; gFail('places', e); }
   }
-  const u = new URLSearchParams({ q, limit: '8', lat: c.lat, lon: c.lon, bbox: '-74.27,40.48,-73.68,40.93', lang: 'en', ...extra });
+  const u = new URLSearchParams({ q, limit: '8', lang: 'en', ...(anchorPt() ? { lat: c.lat, lon: c.lon } : {}), ...(inNYC() ? { bbox: '-74.27,40.48,-73.68,40.93' } : {}), ...extra });
   const j = await getJSON(`https://photon.komoot.io/api/?${u}`, { signal: suggestCtl.signal });
   return (j.features || []).map(f => {
     const p = f.properties || {}, [lon, lat] = f.geometry.coordinates;
@@ -884,7 +945,7 @@ async function suggest(q, extra = {}) {
 }
 function resultList(items, title) {
   const o = origin();
-  return el('div', { class: 'group' }, el('h3', {}, title), el('div', { class: 'list' }, items.map(r => {
+  return el('div', { class: 'group' }, title ? el('h3', {}, title) : null, el('div', { class: 'list' }, items.map(r => {
     const [i, g] = look(r.cat);
     const on = S.places.some(p => p.type !== 'break' && (r.lat == null ? p.name === r.name : p.name === r.name ? haversine(p, r) < 60 : haversine(p, r) < 8));
     return el('div', { class: 'row' },
@@ -895,7 +956,7 @@ function resultList(items, title) {
   })));
 }
 async function searchPlaces(q) {
-  const u = new URLSearchParams({ q, format: 'jsonv2', limit: '8', addressdetails: '1', viewbox: NYC_VIEWBOX, bounded: '0', countrycodes: 'us' });
+  const u = new URLSearchParams({ q, format: 'jsonv2', limit: '8', addressdetails: '1', ...(inNYC() ? { viewbox: NYC_VIEWBOX, bounded: '0', countrycodes: 'us' } : {}) });
   const j = await getJSON(`${API.search}?${u}`, { headers: { 'Accept-Language': 'en' } });
   return j.map(r => ({ name: r.name || r.display_name.split(',')[0], address: shortAddr(r), lat: +r.lat, lon: +r.lon, cat: r.type || r.category || '' }));
 }
@@ -1074,7 +1135,8 @@ function renderExplore() {
   const box = document.querySelector('[data-screen=explore]');
   const o = nearOrigin();
   box.replaceChildren(
-    el('div', {}, el('h2', { class: 'title' }, 'Explore'), el('p', { class: 'sub' }, o ? `Around ${o.label === 'you' ? 'you' : o.label}` : 'Around Midtown. Turn on location to explore where you are.')),
+    el('div', { class: 'h-row' }, el('div', {}, el('h2', { class: 'title' }, 'Explore'), el('p', { class: 'sub' }, o ? `Around ${o.label === 'you' ? 'you' : o.label}` : 'Turn on location to explore where you are.')),
+      el('button', { type: 'button', class: 'link', onclick: () => go('today') }, 'Done')),
     el('div', { class: 'chips' }, Object.entries(CATS).map(([k, [label, icon]]) => el('button', { type: 'button', class: 'chip', 'aria-pressed': String(k === exploreCat), onclick: () => { exploreCat = k; renderExplore(); findNearby(); } }, ic(icon), label))),
     el('div', { id: 'exploreOut' }, el('p', { class: 'sub' }, 'Pick a category to see what is close by.')));
 }
@@ -1082,7 +1144,8 @@ async function findNearby() {
   exploreRan = true;
   if (exploreCat === 'events') return findEvents();
   const out = $('#exploreOut'); if (!out) return;
-  const o = nearOrigin() || { ...NYC, label: 'Midtown' };
+  const o = nearOrigin();
+  if (!o) { out.replaceChildren(el('div', { class: 'empty' }, el('div', { class: 'big' }, ic('compass')), el('h3', {}, 'Where are you?'), el('p', { class: 'sub' }, 'Turn on location with the arrow button at the top, or add your hotel in Trip, to see what is close by.'))); return; }
   out.replaceChildren(el('div', { class: 'spin' }, 'Looking around…'));
   const cat = exploreCat;
   try {
@@ -1148,7 +1211,8 @@ async function findEvents() {
         el('a', { class: 'btn', href: 'https://developer.ticketmaster.com/', target: '_blank', rel: 'noopener' }, 'Get a key'))));
     return;
   }
-  const o = nearOrigin() || { ...NYC, label: 'Midtown' };
+  const o = nearOrigin();
+  if (!o) { out.replaceChildren(el('div', { class: 'empty' }, el('div', { class: 'big' }, ic('compass')), el('h3', {}, 'Where are you?'), el('p', { class: 'sub' }, 'Turn on location with the arrow button at the top, or add your hotel in Trip, to see what is close by.'))); return; }
   const iso = d => d.toISOString().replace(/\.\d{3}Z$/, 'Z');
   const u = new URLSearchParams({ apikey: key, latlong: `${o.lat},${o.lon}`, radius: '3', unit: 'miles', size: '30', sort: 'date,asc', startDateTime: iso(new Date()), endDateTime: iso(new Date(Date.now() + 7 * 864e5)) });
   out.replaceChildren(el('div', { class: 'spin' }, 'Finding events this week…'));
@@ -1387,11 +1451,11 @@ function adminMenu(r) {
 function renderMe() {
   const box = document.querySelector('[data-screen=me]');
   const f = (label, input) => el('label', { class: 'field' }, label, input);
-  const name = el('input', { type: 'text', value: S.trip.name || '', placeholder: 'e.g. NYC with Sam' });
+  const name = el('input', { type: 'text', value: S.trip.name || '', placeholder: 'For example Lisbon in May' });
   const start = el('input', { type: 'date', value: S.trip.start || '' });
   const end = el('input', { type: 'date', value: S.trip.end || '' });
-  const hn = el('input', { type: 'text', value: S.hotel?.name || '', placeholder: 'e.g. The Pod Times Square' });
-  const ha = el('input', { type: 'text', value: S.hotel?.address || '', placeholder: 'Street address' });
+  const hn = el('input', { type: 'text', value: S.hotel?.name || '', placeholder: 'Start typing your hotel' });
+  const ha = el('input', { type: 'text', value: S.hotel?.address || '', placeholder: 'Street address and city' });
   const hs = el('p', { class: 'sub' }, S.hotel ? 'Your hotel is on the map. Every day starts and ends here.' : 'Every day starts and ends at your hotel.');
   // hotel name autocompletes from hotels in New York
   let picked = null, ht;
@@ -1420,8 +1484,8 @@ function renderMe() {
       if (!S.hotel || S.hotel.address !== a || S.hotel.name !== n) {
         hs.textContent = 'Finding your hotel on the map…';
         try {
-          let r = a ? await searchPlaces(a + (/new york|ny\b|brooklyn|queens/i.test(a) ? '' : ', New York')) : [];
-          if (!r.length && n) r = await searchPlaces(n + ' New York');
+          let r = a ? await searchPlaces(a) : [];
+          if (!r.length && n) r = await searchPlaces(a ? `${n} ${a}` : n);
           if (!r.length) hs.textContent = 'Could not find that address. Try the full street address.';
           else { S.hotel = { name: n || r[0].name, address: a || r[0].address, lat: r[0].lat, lon: r[0].lon }; hs.textContent = `Found: ${r[0].address || r[0].name}`; }
         } catch (err) { hs.textContent = 'Address search is not reachable right now. Try again in a moment.'; }
@@ -1521,7 +1585,7 @@ function groupCard() {
   const f = (label, input) => el('label', { class: 'field' }, label, input);
   if (groupErr === 'setup') return el('div', { class: 'card form' }, el('h3', { class: 'sec' }, 'Trip group'), el('p', { class: 'sub' }, 'Groups are not switched on yet. The app owner needs to finish one setup step.'));
   if (!group) {
-    const name = el('input', { type: 'text', maxlength: '40', placeholder: 'For example NYC with the crew' });
+    const name = el('input', { type: 'text', maxlength: '40', placeholder: 'For example Summer trip crew' });
     const code = el('input', { type: 'text', maxlength: '12', placeholder: 'Code from a friend', autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false' });
     return el('div', { class: 'card form' }, el('h3', { class: 'sec' }, 'Trip group'),
       el('p', { class: 'sub' }, 'Travel together. People in the same group can see each other live on the map. Nobody outside the group can.'),
