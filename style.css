@@ -330,3 +330,24 @@ button.row{cursor:pointer}
 .gate .card{background:var(--sheet);box-shadow:var(--shadow);padding:18px;border-radius:26px}
 .gate .field input,.gate .seg{background:var(--card)}
 .steps{margin:0;padding-left:20px;color:var(--muted);font-size:14px;display:flex;flex-direction:column;gap:4px}
+
+/* trip group + live walking view */
+.codebox{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border-radius:16px;background:var(--sheet)}
+.codebox b{display:block;font-size:22px;font-weight:800;letter-spacing:.08em;font-variant-numeric:tabular-nums}
+.pin.friend.stale{filter:grayscale(.8);opacity:.75}
+.livebar{top:auto;bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:45}
+body.live .tabbar{display:none}
+.livebar .bt{flex:1;min-width:0}
+.livebar .bt b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.livebar .bt span{display:block;font-size:13px;line-height:1.3}
+.livebar .btn{flex:none;min-height:44px;padding:0 14px}
+body.live .sheet{transform:translateY(110%);transition:transform .3s var(--ease)}
+body.live .searchpill{visibility:hidden}
+body.live .topbar{justify-content:flex-end}
+@media (min-width:900px){body.live .sheet{transform:none}body.live .tabbar{display:flex}.livebar{left:auto;right:24px;bottom:24px;width:420px}}
+.usage{display:flex;flex-direction:column;gap:6px}
+.usage .h-row b{font-weight:800}.usage .h-row span{font-size:13px;font-weight:700;color:var(--muted);font-variant-numeric:tabular-nums}
+.meter{height:8px;border-radius:99px;background:var(--card2);overflow:hidden}
+.meter i{display:block;height:100%;border-radius:99px;background:var(--ok)}
+.usage.warn .meter i{background:#f2a93b}.usage.over .meter i{background:var(--danger)}
+.usage.over .h-row span,.usage.over .sub{color:var(--danger)}

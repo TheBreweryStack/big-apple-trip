@@ -45,6 +45,7 @@ const P = {
   pin: 'M12 21s-7-6.2-7-12a7 7 0 0 1 14 0c0 5.8-7 12-7 12zM12 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
   clock: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2',
   nav: 'M3 11l18-8-8 18-2-8z',
+  copy: 'M9 9h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2zM5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1',
   ticket: 'M3 9V7a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v2a3 3 0 0 0 0 6v2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-2a3 3 0 0 0 0-6zM14 6v12',
   coffee: 'M4 9h13v4a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM17 10h1a3 3 0 0 1 0 6h-1M8 3v3M12 3v3',
   food: 'M7 2v20M4 2v6a3 3 0 0 0 6 0V2M18 22V2c-2.5 1.5-4 4.5-4 8h4',
@@ -169,6 +170,19 @@ async function getJSON(url, opts) { const r = await fetch(url, opts); if (!r.ok)
    traffic, transit). Each part falls back to the free service on its own if Google refuses or cannot be reached. */
 const G = { key: '', tiles: true, places: true, routes: true, sessions: {}, token: null };
 const gOn = f => !!G.key && G[f];
+// Count Google requests so the admin panel can show them against the free monthly allowances.
+const gUsed = {};
+const gCount = (api, n = 1) => { gUsed[api] = (gUsed[api] || 0) + n; };
+async function gFlush() {
+  if (typeof sb === 'undefined' || !sb || !user) return;
+  const batch = {}; let any = false;
+  for (const k in gUsed) if (gUsed[k] > 0) { batch[k] = gUsed[k]; gUsed[k] = 0; any = true; }
+  if (!any) return;
+  const { error } = await sb.rpc('trip_api_log', { counts: batch });
+  if (error && !/does not exist|PGRST202/i.test(error.message + error.code)) for (const k in batch) gCount(k, batch[k]); // try again next time
+}
+setInterval(gFlush, 30000);
+addEventListener('visibilitychange', () => { if (document.hidden) gFlush(); });
 async function gFetch(url, { body, mask, signal } = {}) {
   const r = await fetch(url, { method: body ? 'POST' : 'GET', signal, body: body ? JSON.stringify(body) : undefined,
     headers: { 'X-Goog-Api-Key': G.key, ...(body ? { 'Content-Type': 'application/json' } : {}), ...(mask ? { 'X-Goog-FieldMask': mask } : {}) } });
@@ -217,6 +231,7 @@ function gCat(types = []) {
 }
 async function gSuggest(q, c, lodging, signal) {
   G.token = G.token || (crypto.randomUUID ? crypto.randomUUID() : uid() + uid());
+  gCount('autocomplete');
   const j = await gFetch('https://places.googleapis.com/v1/places:autocomplete', { signal, body: {
     input: q, sessionToken: G.token, includedRegionCodes: ['us'], languageCode: 'en',
     locationBias: { circle: { center: gLL(c), radius: 30000 } }, ...(lodging ? { includedPrimaryTypes: ['lodging'] } : {}) } });
@@ -228,6 +243,7 @@ async function gSuggest(q, c, lodging, signal) {
 async function ready(r) {
   if (r.lat != null) return r;
   try {
+    gCount('details');
     const j = await gFetch(`https://places.googleapis.com/v1/places/${encodeURIComponent(r.gid)}${G.token ? `?sessionToken=${G.token}` : ''}`, { mask: 'location,formattedAddress' });
     G.token = null;
     if (!j.location) throw new Error('no location');
@@ -237,6 +253,7 @@ async function ready(r) {
 }
 async function gRoute(profile, from, to) {
   const mode = { foot: 'WALK', car: 'DRIVE', transit: 'TRANSIT' }[profile];
+  gCount(mode === 'DRIVE' ? 'routes_pro' : 'routes');
   const j = await gFetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
     body: { origin: { location: { latLng: gLL(from) } }, destination: { location: { latLng: gLL(to) } }, travelMode: mode, languageCode: 'en-US',
       ...(mode === 'DRIVE' ? { routingPreference: 'TRAFFIC_AWARE' } : {}) },
@@ -265,7 +282,7 @@ async function setBase() {
   if (gs) {
     let ok = 0, bad = 0;
     baseLayer = L.tileLayer(`https://tile.googleapis.com/v1/2dtiles/{z}/{x}/{y}?session=${gs}&key=${encodeURIComponent(G.key)}`, { maxZoom: 21, attribution: '<b>Google</b> · Map data &copy; Google' });
-    baseLayer.on('tileload', () => ok++).on('tileerror', () => { if (++bad >= 4 && !ok && navigator.onLine) { G.tiles = false; setBase(); } });
+    baseLayer.on('tileload', () => { ok++; gCount('tiles'); }).on('tileerror', () => { if (++bad >= 4 && !ok && navigator.onLine) { G.tiles = false; setBase(); } });
   }
   else if (osmFallback) baseLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, subdomains: 'abc', attribution: OSM_ATTR });
   else {
@@ -277,7 +294,7 @@ async function setBase() {
 }
 setBase();
 darkMQ.addEventListener('change', setBase);
-const layers = { places: L.layerGroup().addTo(map), near: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), friends: L.layerGroup().addTo(map) };
+const layers = { places: L.layerGroup().addTo(map), near: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), friends: L.layerGroup().addTo(map), live: L.layerGroup().addTo(map) };
 let meMarker = null, meCircle = null;
 const escTxt = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pinIcon = (cls, txt) => L.divIcon({ className: '', html: `<div class="pin ${cls}"><b>${txt}</b></div>`, iconSize: [34, 34], iconAnchor: /hotel|friend/.test(cls) ? [17, 17] : [17, 34] });
@@ -311,7 +328,7 @@ function drawPlaces() {
 }
 function drawFriends() {
   layers.friends.clearLayers();
-  S.friends.forEach(f => L.marker([f.lat, f.lon], { icon: pinIcon('friend', escTxt((f.name || '?')[0].toUpperCase())) })
+  shownFriends().forEach(f => L.marker([f.lat, f.lon], { icon: pinIcon('friend' + (f.stale ? ' stale' : ''), escTxt((f.name || '?')[0].toUpperCase())), zIndexOffset: 900 })
     .bindTooltip(`${escTxt(f.name || 'Friend')} · ${escTxt(ago(f.t))}`).addTo(layers.friends));
 }
 function fitAll() {
@@ -505,7 +522,7 @@ function renderToday() {
       el('button', { type: 'button', class: 'link', onclick: () => go('wish') }, 'See all')),
     el('div', { class: 'carousel' }, near.slice(0, 8).map(p => pcard(p, no))));
   }
-  if (S.friends.length) kids.push(el('h3', { class: 'sec' }, 'Friends'), friendList());
+  if (shownFriends().length) kids.push(el('h3', { class: 'sec' }, `Friends in ${group?.name || 'your group'}`), friendList());
   box.replaceChildren(...kids);
 }
 function pcard(p, o) {
@@ -976,6 +993,7 @@ async function nearbyPlaces(cat, o) {
   const R = 900;
   if (gOn('places')) {
     try {
+      gCount('nearby');
       const j = await gFetch('https://places.googleapis.com/v1/places:searchNearby', {
         body: { includedTypes: G_TYPES[cat], maxResultCount: 20, rankPreference: 'DISTANCE', languageCode: 'en', locationRestriction: { circle: { center: gLL(o), radius: R } } },
         mask: 'places.displayName,places.location,places.primaryTypeDisplayName,places.shortFormattedAddress' });
@@ -1067,6 +1085,7 @@ async function onSignedIn(u) {
   user = u;
   const pr = await sb.rpc('trip_ensure_profile');
   profile = pr.data || null;
+  loadGroup(true).then(groupPolling);
   if (profile?.blocked) { toast('This account has been blocked'); await sb.auth.signOut(); return; }
   const { data: row, error } = await sb.from('trip_states').select('data,updated_at').eq('user_id', u.id).maybeSingle();
   if (error) { syncMsg = 'Could not reach your account. Changes stay on this phone for now.'; rerender(); return; }
@@ -1090,6 +1109,7 @@ async function onSignedIn(u) {
 function onSignedOut() {
   if (!user) return;
   user = null; profile = null; clearTimeout(syncT); syncT = null;
+  clearInterval(groupT); groupT = null; applyGroup(null); lastSent = null; if (live) setLive(false);
   S = blank(); save(true); // the trip stays safe in the account; clear this device
   go('today'); drawPlaces(); drawFriends();
 }
@@ -1169,6 +1189,15 @@ function showGate(on) {
 }
 
 /* ---------- admin panel ---------- */
+// Google's free monthly allowance per billing category (Maps Platform pricing, 2025 onwards)
+const G_FREE = [
+  ['tiles', 'Map tiles', 100000],
+  ['autocomplete', 'Search autofill', 10000],
+  ['details', 'Place lookups', 10000],
+  ['nearby', 'Nearby places', 5000],
+  ['routes', 'Walk and transit times', 10000],
+  ['routes_pro', 'Drive times with traffic', 5000]
+];
 async function renderAdmin() {
   const box = document.querySelector('[data-screen=admin]');
   const head = el('div', { class: 'h-row' }, el('div', {}, el('h2', { class: 'title' }, 'Admin'), el('p', { class: 'sub' }, 'People using the app')),
@@ -1185,6 +1214,23 @@ async function renderAdmin() {
     stat(rows.filter(r => r.places > 0 || r.trip_start).length, 'With a trip'),
     stat(rows.reduce((a, r) => a + (r.places || 0), 0), 'Places saved'));
   const fmtD = d => d ? new Date(d).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+  await gFlush();
+  const usage = await sb.rpc('trip_admin_usage');
+  const usageBox = el('div', { class: 'card form' }, el('h3', { class: 'sec' }, `Google usage, ${new Date().toLocaleDateString(undefined, { month: 'long' })}`));
+  if (usage.error) usageBox.append(el('p', { class: 'sub' }, /does not exist|PGRST202/i.test(usage.error.message + usage.error.code) ? 'Usage tracking is not switched on yet. It needs one more setup step in the database.' : 'Could not load usage. ' + usage.error.message));
+  else {
+    const got = Object.fromEntries((usage.data || []).map(r => [r.api, Number(r.calls)]));
+    const dayN = new Date().getDate(), daysIn = new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0).getDate();
+    G_FREE.forEach(([k, label, cap]) => {
+      const n = got[k] || 0, pct = n / cap, proj = Math.round(n / dayN * daysIn);
+      usageBox.append(el('div', { class: 'usage' + (pct >= 1 ? ' over' : pct >= .8 || proj > cap ? ' warn' : '') },
+        el('div', { class: 'h-row' }, el('b', {}, label), el('span', {}, `${n.toLocaleString()} of ${cap.toLocaleString()} free`)),
+        el('div', { class: 'meter' }, el('i', { style: `width:${Math.min(100, Math.max(n ? 1.5 : 0, pct * 100))}%` })),
+        el('span', { class: 'sub' }, pct >= 1 ? 'Over the free allowance. Further requests are billed by Google.' : proj > cap ? `On pace for about ${proj.toLocaleString()} this month, which is over the free allowance.` : `${Math.round(pct * 100)}% used. On pace for about ${proj.toLocaleString()} this month.`)));
+    });
+    usageBox.append(el('p', { class: 'sub' }, G.key ? 'Counted by the app from everyone signed in. Google\'s own billing page is the official number.' : 'No Google key is set, so the app is using the free services and nothing is billed.'),
+      el('a', { class: 'btn block', href: 'https://console.cloud.google.com/google/maps-apis/metrics', target: '_blank', rel: 'noopener' }, 'Open Google\'s usage page'));
+  }
   let q = '';
   const list = el('div', { class: 'list' });
   const draw = () => {
@@ -1197,7 +1243,7 @@ async function renderAdmin() {
   };
   const search = el('input', { type: 'search', placeholder: 'Search by username', 'aria-label': 'Search people', oninput: e => { q = e.target.value.trim().toLowerCase(); draw(); } });
   draw();
-  box.replaceChildren(head, stats, el('div', { class: 'searchbox' }, ic('search'), search), list,
+  box.replaceChildren(head, stats, usageBox, el('h3', { class: 'sec' }, 'People'), el('div', { class: 'searchbox' }, ic('search'), search), list,
     el('p', { class: 'sub' }, 'You can see who has an account and how much they have planned, but not the places in their trips.'));
 }
 function adminMenu(r) {
@@ -1263,12 +1309,7 @@ function renderMe() {
     el('h3', { class: 'sec' }, 'Hotel'), f('Hotel name', hn), sug, f('Address', ha), hs,
     el('button', { type: 'submit', class: 'btn primary block' }, 'Save trip'));
 
-  const myName = el('input', { type: 'text', value: S.settings.myName || '', placeholder: 'So friends know it is you' });
-  const shareOut = el('div', {});
-  const share = el('div', { class: 'card form' }, el('h3', { class: 'sec' }, 'Share my location'),
-    el('p', { class: 'sub' }, 'Send friends a link that drops your pin on their map. Share again when you move.'),
-    f('Your name', myName), el('button', { type: 'button', class: 'btn primary block', onclick: () => shareLocation(myName.value.trim(), shareOut) }, ic('share'), 'Share my location'), shareOut,
-    S.friends.length ? friendList() : null);
+  const share = groupCard();
 
   const alertsOn = el('input', { type: 'checkbox', checked: S.settings.alerts, onchange: e => { S.settings.alerts = e.target.checked; save(); } });
   const seg = el('div', { class: 'seg' }, [[150, '2 blocks'], [300, '4 blocks'], [500, '6 blocks'], [800, '10 blocks']].map(([m, l]) =>
@@ -1299,11 +1340,131 @@ function renderMe() {
   box.replaceChildren(el('h2', { class: 'title' }, 'Your trip'), accountCard(), tripForm, share, alerts, notif, events, data);
 }
 function friendList() {
-  return el('div', { class: 'list' }, S.friends.slice().reverse().map(fr => el('div', { class: 'row' },
+  return el('div', { class: 'list' }, shownFriends().map(fr => el('div', { class: 'row' },
     el('span', { class: 'tile', style: '--g:linear-gradient(135deg,#ff5fa2,#e0218a)' }, (fr.name || '?')[0].toUpperCase()),
-    el('button', { type: 'button', class: 'txt', style: 'border:0;background:none;text-align:left;padding:0', onclick: () => focus([fr.lat, fr.lon], 16) }, el('b', {}, fr.name), el('span', {}, `Shared ${ago(fr.t)}`)),
-    el('button', { type: 'button', class: 'add', 'aria-label': 'Remove', onclick: () => { S.friends = S.friends.filter(x => x !== fr); save(); rerender(); drawFriends(); } }, ic('x')))));
+    el('button', { type: 'button', class: 'txt', style: 'border:0;background:none;text-align:left;padding:0', onclick: () => { focus([fr.lat, fr.lon], 17); setSnap('low'); } },
+      el('b', {}, fr.name), el('span', {}, [`Seen ${ago(fr.t)}`, me ? `${fmtDist(haversine(me, fr))} from you` : ''].filter(Boolean).join(' · '))),
+    el('a', { class: 'add', 'aria-label': `Directions to ${fr.name}`, href: mapsLink(fr, 'walking'), target: '_blank', rel: 'noopener' }, ic('nav')))));
 }
+
+/* ---------- trip group: live location, visible only to people in the same group ---------- */
+let group = null, members = [], groupErr = '', groupT = null, sharing = false, lastSent = null;
+const shownFriends = () => members.filter(m => !m.me && m.sharing && m.lat != null).map(m => { const t = Date.parse(m.at) || Date.now(); return { name: m.name, lat: m.lat, lon: m.lon, t, stale: Date.now() - t > 5 * 60000 }; });
+function applyGroup(d) {
+  group = d && d.group; members = (d && d.members) || [];
+  const mine = members.find(m => m.me); sharing = !!(mine && mine.sharing);
+  drawFriends();
+}
+async function loadGroup(quiet) {
+  if (!sb || !user) { applyGroup(null); return; }
+  const { data, error } = await sb.rpc('trip_group_get');
+  if (error) { groupErr = /does not exist|not find|PGRST202/i.test(error.message + error.code) ? 'setup' : 'offline'; if (!quiet) rerender(); return; }
+  const before = JSON.stringify([group, members]);
+  groupErr = ''; applyGroup(data);
+  if (sharing && watchId == null) startLocation(); // keep sharing after a reload
+  if (before !== JSON.stringify([group, members]) && (tab === 'me' || tab === 'today') && !document.activeElement?.matches?.('input,textarea,select')) rerender();
+}
+function groupPolling() {
+  clearInterval(groupT); groupT = null;
+  if (sb && user) groupT = setInterval(() => { if (!document.hidden && (group || live)) loadGroup(true); }, 12000);
+}
+async function groupCall(fn, args, okMsg) {
+  const { data, error } = await sb.rpc(fn, args);
+  if (error) { toast(error.message[0].toUpperCase() + error.message.slice(1)); return false; }
+  if (data && data.members) applyGroup(data); else await loadGroup(true);
+  if (okMsg) toast(okMsg);
+  rerender(); return true;
+}
+async function setSharing(on) {
+  if (on && !group) return;
+  if (on && watchId == null) startLocation();
+  if (!on) { lastSent = null; await groupCall('trip_loc_set', { lat: null, lon: null, acc: null, share: false }, 'Location sharing is off'); return; }
+  sharing = true; lastSent = null;
+  if (me) sendLoc(); else toast('Sharing starts as soon as your phone finds your location');
+  rerender();
+}
+async function sendLoc() {
+  if (!sharing || !me || !sb || !user || !group) return;
+  // not on every GPS tick: after 25 m of movement, or once a minute while standing still
+  if (lastSent && Date.now() - lastSent.t < 8000) return;
+  if (lastSent && haversine(lastSent, me) < 25 && Date.now() - lastSent.t < 60000) return;
+  lastSent = { lat: me.lat, lon: me.lon, t: Date.now() };
+  const { error } = await sb.rpc('trip_loc_set', { lat: me.lat, lon: me.lon, acc: Math.round(me.acc || 0), share: true });
+  if (error) lastSent = null;
+}
+function groupCard() {
+  if (!sb || !user) return null;
+  const f = (label, input) => el('label', { class: 'field' }, label, input);
+  if (groupErr === 'setup') return el('div', { class: 'card form' }, el('h3', { class: 'sec' }, 'Trip group'), el('p', { class: 'sub' }, 'Groups are not switched on yet. The app owner needs to finish one setup step.'));
+  if (!group) {
+    const name = el('input', { type: 'text', maxlength: '40', placeholder: 'For example NYC with the crew' });
+    const code = el('input', { type: 'text', maxlength: '12', placeholder: 'Code from a friend', autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false' });
+    return el('div', { class: 'card form' }, el('h3', { class: 'sec' }, 'Trip group'),
+      el('p', { class: 'sub' }, 'Travel together. People in the same group can see each other live on the map. Nobody outside the group can.'),
+      el('form', { class: 'form', onsubmit: e => { e.preventDefault(); if (name.value.trim()) groupCall('trip_group_create', { gname: name.value.trim() }, 'Group created. Share the code with your friends.'); } },
+        f('Start a group', name), el('button', { type: 'submit', class: 'btn primary block' }, ic('users'), 'Create group')),
+      el('form', { class: 'form', onsubmit: e => { e.preventDefault(); if (code.value.trim()) groupCall('trip_group_join', { gcode: code.value.trim() }, 'You joined the group'); } },
+        f('Or join one', code), el('button', { type: 'submit', class: 'btn block' }, 'Join with code')));
+  }
+  const pretty = group.code.replace(/^(.{4})(.+)$/, '$1-$2');
+  const invite = `Join my trip group "${group.name}" on Trailhead. Open ${location.origin}${location.pathname}, go to Trip, and enter the code ${pretty}`;
+  const sw = el('input', { type: 'checkbox', checked: sharing, onchange: e => setSharing(e.target.checked) });
+  return el('div', { class: 'card form' },
+    el('div', { class: 'h-row' }, el('h3', { class: 'sec' }, group.name), el('span', { class: 'tag' }, ic('users'), `${members.length}`)),
+    el('div', { class: 'codebox' }, el('div', {}, el('span', { class: 'sub' }, 'Group code'), el('b', {}, pretty)),
+      el('button', { type: 'button', class: 'btn', onclick: () => { if (navigator.share) navigator.share({ title: 'Trailhead group', text: invite }).catch(() => {}); else navigator.clipboard?.writeText(invite).then(() => toast('Invite copied'), () => toast(pretty)); } }, ic('share'), 'Invite')),
+    el('label', { class: 'switch' }, 'Share my live location with this group', sw),
+    el('p', { class: 'sub' }, sharing ? 'On. Your group sees you while the app is open. Switch it off and your position is erased.' : 'Off. Nobody can see where you are.'),
+    el('div', { class: 'list' }, members.map(m => {
+      const fr = m.sharing && m.lat != null, t = fr ? Date.parse(m.at) : 0;
+      return el('div', { class: 'row' }, el('span', { class: 'tile', style: m.me ? '--g:var(--you)' : '--g:linear-gradient(135deg,#ff5fa2,#e0218a)' }, (m.name || '?')[0].toUpperCase()),
+        el('button', { type: 'button', class: 'txt', style: 'border:0;background:none;text-align:left;padding:0', disabled: !fr, onclick: () => { focus([m.lat, m.lon], 17); setSnap('low'); } },
+          el('b', {}, m.me ? `${m.name} (you)` : m.name),
+          el('span', {}, m.me ? (sharing ? (me ? 'Sharing live now' : 'Sharing, waiting for GPS') : 'Not sharing') : fr ? [`Live · ${ago(t)}`, me ? `${fmtDist(haversine(me, m))} away` : ''].filter(Boolean).join(' · ') : m.sharing ? 'Waiting for location' : 'Not sharing')));
+    })),
+    el('button', { type: 'button', class: 'btn block', onclick: e => { const b = e.currentTarget; if (!b.dataset.armed) { b.dataset.armed = '1'; b.textContent = 'Tap again to leave'; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = 'Leave group'; } }, 3000); return; } lastSent = null; groupCall('trip_group_leave', {}, 'You left the group'); } }, 'Leave group'));
+}
+
+/* ---------- live view: the map follows you while you walk ---------- */
+let live = false, following = true, wakeLock = null;
+function liveTarget() {
+  if (!me) return null;
+  const today = dayStops(isoToday()).find(p => !p.done);
+  if (today) return { p: today, why: 'Next stop' };
+  const near = S.places.filter(p => p.type !== 'break' && !p.done).map(p => ({ p, d: haversine(me, p) })).sort((a, b) => a.d - b.d)[0];
+  return near ? { p: near.p, why: near.p.day ? 'Closest stop' : 'Closest on your list' } : null;
+}
+function drawLive() {
+  const bar = $('#liveBar'); layers.live.clearLayers();
+  if (!live) { bar.hidden = true; return; }
+  const t = liveTarget(), fr = shownFriends();
+  if (t && me) L.polyline([[me.lat, me.lon], [t.p.lat, t.p.lon]], { color: '#2f7dff', weight: 5, opacity: .8, dashArray: '1 10', lineCap: 'round' }).addTo(layers.live);
+  const d = t && me ? haversine(me, t.p) : 0;
+  bar.replaceChildren(...[
+    el('div', { class: 'bt' },
+      el('b', { text: !me ? 'Finding your location…' : t ? t.p.name : 'Walking' }),
+      el('span', {}, !me ? 'Keep the app open' : [t ? `${t.why} · ${fmtDist(d * GRID)} · ${fmtDur(walkSecs(d))} walk` : 'Nothing left on your list nearby', fr.length ? `${fr.length} friend${fr.length > 1 ? 's' : ''} live` : ''].filter(Boolean).join(' · '))),
+    !following && me ? el('button', { type: 'button', class: 'btn', onclick: () => { following = true; map.setView([me.lat, me.lon], Math.max(map.getZoom(), 17)); drawLive(); } }, ic('locate'), 'Recenter') : null,
+    t && me ? el('button', { type: 'button', class: 'btn', 'aria-label': 'Open place', onclick: () => { setLive(false); openDetail(t.p.id); } }, ic('nav')) : null,
+    el('button', { type: 'button', class: 'btn primary', onclick: () => setLive(false) }, 'End')].filter(Boolean));
+  bar.hidden = false;
+}
+async function setLive(on) {
+  live = on; following = true;
+  document.body.classList.toggle('live', on);
+  $('#liveBtn').setAttribute('aria-pressed', String(on));
+  if (on) {
+    if (watchId == null) startLocation();
+    setSnap('low');
+    if (me) map.setView([me.lat, me.lon], Math.max(map.getZoom(), 17));
+    try { wakeLock = await navigator.wakeLock?.request('screen'); } catch (e) {} // keep the screen on while walking
+    loadGroup(true);
+  } else { try { await wakeLock?.release(); } catch (e) {} wakeLock = null; setSnap('mid'); }
+  drawLive();
+}
+map.on('dragstart', () => { if (live && following) { following = false; drawLive(); } });
+addEventListener('visibilitychange', async () => { if (live && !document.hidden && (!wakeLock || wakeLock.released)) { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch (e) {} } });
+$('#liveBtn').addEventListener('click', () => setLive(!live));
 
 /* ---------- location + alerts ---------- */
 function startLocation() {
@@ -1318,6 +1479,7 @@ function startLocation() {
 function stopLocation() {
   if (watchId != null) navigator.geolocation.clearWatch(watchId);
   watchId = null; me = null; firstFix = true;
+  if (live) setLive(false);
   if (meMarker) { meMarker.remove(); meCircle.remove(); meMarker = meCircle = null; }
   $('#locBtn').classList.remove('busy'); $('#locBtn').setAttribute('aria-pressed', 'false');
   rerender();
@@ -1332,7 +1494,9 @@ function onPos(pos) {
     meMarker = L.marker(ll, { icon: L.divIcon({ className: '', html: '<div class="me"></div>', iconSize: [20, 20], iconAnchor: [10, 10] }), zIndexOffset: 1000 }).bindTooltip('You').addTo(map);
     meCircle = L.circle(ll, { radius: me.acc, color: '#1e7bff', weight: 1, fillOpacity: .08 }).addTo(map);
   } else { meMarker.setLatLng(ll); meCircle.setLatLng(ll).setRadius(me.acc); }
-  if (firstFix) { focus(ll, 15); firstFix = false; }
+  if (firstFix) { if (!live) focus(ll, 15); firstFix = false; }
+  if (live) { if (following) map.setView(ll, Math.max(map.getZoom(), 17), { animate: true }); drawLive(); }
+  sendLoc();
   checkProximity();
   if (!prev || haversine(prev, me) > 40) { routeCache.clear(); rerender(); } // refresh distances only after a real move
 }
@@ -1402,41 +1566,6 @@ function notifyCard() {
   return el('div', { class: 'card form' }, el('div', { class: 'h-row' }, el('h3', { class: 'sec' }, 'Notifications'), state), ...body);
 }
 
-/* ---------- share location ---------- */
-function shareLocation(name, out) {
-  S.settings.myName = name; save();
-  const go2 = pos => {
-    const payload = { n: name || 'A friend', lat: +pos.lat.toFixed(5), lon: +pos.lon.toFixed(5), t: Date.now() };
-    const url = `${location.origin}${location.pathname}#friend=${encodeURIComponent(JSON.stringify(payload))}`;
-    out.replaceChildren(el('input', { class: 'sharelink', type: 'text', value: url, readonly: true, 'aria-label': 'Share link', onclick: e => e.target.select() }));
-    if (navigator.share) navigator.share({ title: 'My location', text: `${payload.n} is here:`, url }).catch(() => {});
-    else if (navigator.clipboard) navigator.clipboard.writeText(url).then(() => toast('Link copied. Paste it to your friends.'), () => {});
-  };
-  if (me) return go2(me);
-  out.replaceChildren(el('p', { class: 'sub' }, 'Getting your location…'));
-  if (!navigator.geolocation) { out.replaceChildren(el('p', { class: 'err' }, 'This browser cannot share location.')); return; }
-  navigator.geolocation.getCurrentPosition(p => go2({ lat: p.coords.latitude, lon: p.coords.longitude }),
-    () => out.replaceChildren(el('p', { class: 'err' }, 'Location is blocked. Allow it in your browser settings, then try again.')), { enableHighAccuracy: true, timeout: 15000 });
-}
-function readFriendFromHash() {
-  const m = location.hash.match(/^#friend=(.+)$/); if (!m) return;
-  try {
-    const f = JSON.parse(decodeURIComponent(m[1]));
-    if (typeof f.lat !== 'number' || typeof f.lon !== 'number' || Math.abs(f.lat) > 90 || Math.abs(f.lon) > 180) throw 0;
-    const fr = { name: String(f.n || 'A friend').slice(0, 40), lat: f.lat, lon: f.lon, t: Number(f.t) || Date.now() };
-    S.friends = S.friends.filter(x => x.name !== fr.name).concat(fr).slice(-10); save();
-    history.replaceState(null, '', location.pathname + location.search);
-    drawFriends(); setSnap('low'); focus([fr.lat, fr.lon], 16);
-    const b = $('#alertBanner');
-    b.replaceChildren(el('div', { class: 'photo', style: '--g:linear-gradient(135deg,#ff5fa2,#e0218a);width:54px;height:54px;border-radius:14px;flex:none;font-weight:800;font-size:22px' }, fr.name[0].toUpperCase()),
-      el('div', { class: 'bt' }, el('b', { text: `${fr.name} shared their location` }), el('span', {}, `${ago(fr.t)} · pin is on your map`)),
-      el('a', { class: 'btn primary', href: mapsLink(fr, 'walking'), target: '_blank', rel: 'noopener' }, 'Go'),
-      el('button', { type: 'button', class: 'btn', 'aria-label': 'Dismiss', onclick: () => (b.hidden = true) }, ic('x')));
-    b.hidden = false;
-    rerender();
-  } catch (e) { toast('That location link looks broken'); }
-}
-
 /* ---------- backup + sample ---------- */
 function exportBackup() {
   const a = el('a', { href: URL.createObjectURL(new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' })), download: 'new-york-trip.json' });
@@ -1498,8 +1627,6 @@ setSnap(DESKTOP() ? 'mid' : 'mid', false);
 go('today');
 drawFriends();
 fitAll();
-readFriendFromHash();
-addEventListener('hashchange', readFriendFromHash);
 setInterval(() => { if (tab === 'today') rerender(); setSyncLine(); }, 60000);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
