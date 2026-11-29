@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#111111">
+<title>Big Apple Trip</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;800&family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">NY</span>
+      <div>
+        <h1 id="tripName">My New York trip</h1>
+        <p id="tripSub" class="sub">Add your hotel to get started</p>
+      </div>
+    </div>
+    <button id="locBtn" class="pill" type="button" aria-pressed="false">Show my location</button>
+  </header>
+
+  <main class="layout">
+    <section class="mapwrap">
+      <div id="map" aria-label="Map"></div>
+      <div id="alertBanner" class="banner" hidden></div>
+      <div id="friendBanner" class="banner friend" hidden></div>
+    </section>
+
+    <section class="panel" id="panel">
+      <nav class="tabs" role="tablist">
+        <button role="tab" data-tab="plan" aria-selected="true">Plan</button>
+        <button role="tab" data-tab="wish">Wishlist</button>
+        <button role="tab" data-tab="near">Nearby</button>
+        <button role="tab" data-tab="events">Events</button>
+        <button role="tab" data-tab="trip">Trip</button>
+      </nav>
+
+      <div class="views">
+        <!-- Place detail (overlays the lists) -->
+        <div id="detail" class="view" hidden></div>
+
+        <div class="view" data-view="plan">
+          <form id="searchForm" class="search">
+            <input id="searchInput" type="search" placeholder="Search a place in New York" autocomplete="off" aria-label="Search a place">
+            <button type="submit">Search</button>
+          </form>
+          <div id="searchResults"></div>
+          <div id="planList"></div>
+        </div>
+
+        <div class="view" data-view="wish" hidden>
+          <p class="hint">Places you want to see, not tied to a day. You get an alert when you walk near one.</p>
+          <form id="searchForm2" class="search">
+            <input id="searchInput2" type="search" placeholder="Add to wishlist" autocomplete="off" aria-label="Search a place for the wishlist">
+            <button type="submit">Search</button>
+          </form>
+          <div id="searchResults2"></div>
+          <div id="wishList"></div>
+        </div>
+
+        <div class="view" data-view="near" hidden>
+          <div class="row">
+            <select id="nearCat" aria-label="Kind of place">
+              <option value="sights">Sights and museums</option>
+              <option value="food">Food</option>
+              <option value="coffee">Coffee</option>
+              <option value="bars">Bars</option>
+              <option value="parks">Parks</option>
+              <option value="shops">Shops</option>
+            </select>
+            <button id="nearBtn" type="button">Find nearby</button>
+          </div>
+          <div id="nearList"><p class="hint">Finds places around you (or your hotel if your location is off).</p></div>
+        </div>
+
+        <div class="view" data-view="events" hidden>
+          <div class="row">
+            <select id="evWhen" aria-label="When">
+              <option value="1">Today</option>
+              <option value="3">Next 3 days</option>
+              <option value="7" selected>Next 7 days</option>
+            </select>
+            <button id="evBtn" type="button">Find events</button>
+          </div>
+          <div id="evList"></div>
+        </div>
+
+        <div class="view" data-view="trip" hidden>
+          <form id="tripForm" class="card form">
+            <h2>Trip</h2>
+            <label>Trip name <input id="fTripName" type="text"></label>
+            <div class="two">
+              <label>Arrive <input id="fStart" type="date"></label>
+              <label>Leave <input id="fEnd" type="date"></label>
+            </div>
+            <h2>Hotel</h2>
+            <label>Hotel name <input id="fHotelName" type="text" placeholder="e.g. The Pod Times Square"></label>
+            <label>Hotel address <input id="fHotelAddr" type="text" placeholder="Street address, New York"></label>
+            <p id="hotelStatus" class="hint"></p>
+            <button type="submit" class="primary">Save trip</button>
+          </form>
+
+          <div class="card form">
+            <h2>Share my location</h2>
+            <p class="hint">Sends friends a link that opens this app with your spot on their map. Share again when you move.</p>
+            <label>Your name <input id="fMyName" type="text" placeholder="So friends know it is you"></label>
+            <div class="row wrap">
+              <button id="shareBtn" type="button" class="primary">Share my location</button>
+            </div>
+            <p id="shareStatus" class="hint"></p>
+            <div id="friendsList"></div>
+          </div>
+
+          <div class="card form">
+            <h2>Alerts</h2>
+            <label class="check"><input id="fAlerts" type="checkbox"> Alert me near wishlist places</label>
+            <label>Alert distance
+              <select id="fRadius">
+                <option value="150">150 m (about 2 blocks)</option>
+                <option value="300">300 m (about 4 blocks)</option>
+                <option value="500">500 m (about 6 blocks)</option>
+                <option value="800">800 m (about 10 blocks)</option>
+              </select>
+            </label>
+            <button id="notifBtn" type="button">Allow phone notifications</button>
+            <p class="hint">Alerts work while this page is open. Keep it open in a tab while you walk.</p>
+          </div>
+
+          <div class="card form">
+            <h2>Events</h2>
+            <label>Ticketmaster API key <input id="fTmKey" type="text" placeholder="Free key from developer.ticketmaster.com" autocomplete="off"></label>
+            <p class="hint">Needed for the Events tab. The key stays on this device.</p>
+            <button id="saveKeyBtn" type="button">Save key</button>
+          </div>
+
+          <div class="card form">
+            <h2>Your data</h2>
+            <p class="hint">Everything is saved on this device only.</p>
+            <div class="row wrap">
+              <button id="exportBtn" type="button">Export backup</button>
+              <label class="filebtn">Import backup <input id="importFile" type="file" accept="application/json"></label>
+              <button id="sampleBtn" type="button">Load sample trip</button>
+              <button id="resetBtn" type="button" class="danger">Clear everything</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <div id="toast" class="toast" role="status" hidden></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
