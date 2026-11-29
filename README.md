@@ -4,10 +4,14 @@ A free, no-build web app for planning a New York trip and using it on the street
 
 ## What it does
 - **Trip and hotel**: dates, hotel name and address (found on the map automatically).
-- **Plan by day**: search any place in New York and add it to a day, reorder stops, add notes, mark visited.
+- **Plan by day**: a timeline per day that starts and ends at your hotel, with walking time between stops. Set times, notes, mark visited.
+- **Best order**: one tap reorders a day's stops into the shortest loop from the hotel (for walking or driving), so you don't go back and forth.
+- **Hotel breaks**: drop a "back to the hotel" break anywhere in a day; the best order respects it.
 - **Wishlist**: places not tied to a day, sorted by how close they are to you.
 - **Your location**: live blue dot on the map.
-- **Travel times** from you (or your hotel): walking and driving routes, an Uber time and rough fare range, plus one-tap links for subway directions and the Uber app.
+- **Search as you type** (Photon, OpenStreetMap data) plus a list of popular sights.
+- **Photos** for places from Wikipedia.
+- **Travel times** from your hotel (or from you, with one tap): walking and driving routes, an Uber time and rough fare range, plus one-tap links for subway directions and the Uber app.
 - **Nearby alerts**: while the page is open with location on, you get a banner, a vibration and (if allowed) a notification when you are within 150 to 800 m of a place on your lists.
 - **Nearby places**: sights, food, coffee, bars, parks and shops around you, one tap to add to the wishlist.
 - **Events**: ticketed events near you (needs a free Ticketmaster key).
@@ -18,8 +22,10 @@ A free, no-build web app for planning a New York trip and using it on the street
 | What | Service | Notes |
 |---|---|---|
 | Map tiles | OpenStreetMap | Fine for personal use. For heavy public use switch to a tile provider such as MapTiler or Stadia (free tiers). |
-| Place search | Nominatim (OpenStreetMap) | Max about 1 search per second. |
-| Walk and drive routes | OSRM at routing.openstreetmap.de | Drive times have no live traffic. |
+| Search as you type | Photon by komoot (OpenStreetMap) | Free, fair use. |
+| Address lookup | Nominatim (OpenStreetMap) | Max about 1 search per second. |
+| Place photos | Wikipedia API | Free. |
+| Walk and drive routes, best order | OSRM at routing.openstreetmap.de | Drive times have no live traffic. |
 | Nearby places | Overpass API | Can be slow at busy times. |
 
 ## Keys you may want

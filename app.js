@@ -1,6 +1,6 @@
 /* Big Apple Trip: a no-build, no-key trip planner for New York.
    Map: Leaflet + OpenStreetMap tiles. Search: Nominatim. Routes: OSRM (routing.openstreetmap.de).
-   Nearby: Overpass API. Events: Ticketmaster Discovery API (free key, optional).
+   Nearby: Overpass API. Photos: Wikipedia. Events: Ticketmaster Discovery API (free key, optional).
    All trip data lives in localStorage on this device. */
 (() => {
 'use strict';
@@ -12,14 +12,84 @@ const API = {
   search: 'https://nominatim.openstreetmap.org/search',
   route: p => `https://routing.openstreetmap.de/routed-${p}/route/v1/driving/`,
   overpass: 'https://overpass-api.de/api/interpreter',
+  wiki: 'https://en.wikipedia.org/w/api.php',
   tm: 'https://app.ticketmaster.com/discovery/v2/events.json'
 };
 const KEY = 'bigapple.v1';
 const ALERT_COOLDOWN = 3 * 3600e3;
+const WALK = 1.3, GRID = 1.3; // walking speed in m/s, Manhattan grid factor over straight line
+const DESKTOP = () => matchMedia('(min-width:900px)').matches;
+
+/* ---------- icons (24px stroke) ---------- */
+const P = {
+  home: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',
+  calendar: 'M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM4 10h16M8 2v4M16 2v4',
+  heart: 'M12 20s-7.5-4.4-7.5-10.2A4.3 4.3 0 0 1 12 7a4.3 4.3 0 0 1 7.5 2.8C19.5 15.6 12 20 12 20z',
+  compass: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM15.5 8.5l-2 5-5 2 2-5z',
+  user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
+  search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',
+  locate: 'M12 19a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM12 2v3M12 19v3M2 12h3M19 12h3M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
+  walk: 'M13.5 5.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM9 21l2.5-6.5L14 17v4M7 12.5l2.5-4.5 4 1 2 3.5 2.5 1M11.5 14.5l1-5',
+  car: 'M5 17v2M19 17v2M3 17v-4l2-6h14l2 6v4zM3 13h18M7 15h.01M17 15h.01',
+  taxi: 'M5 17v2M19 17v2M3 17v-4l2-6h14l2 6v4zM3 13h18M7 15h.01M17 15h.01M10 4h4v3h-4z',
+  train: 'M7 3h10a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3zM4 11h16M8 15h.01M16 15h.01M8 18l-2 3M16 18l2 3',
+  share: 'M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M16 6l-4-4-4 4M12 2v13',
+  plus: 'M12 5v14M5 12h14',
+  check: 'M5 12.5l4.5 4.5L19 7',
+  trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
+  back: 'M15 18l-6-6 6-6',
+  x: 'M6 6l12 12M18 6 6 18',
+  bell: 'M6 9a6 6 0 1 1 12 0c0 6.5 3 8 3 8H3s3-1.5 3-8M10 21h4',
+  pin: 'M12 21s-7-6.2-7-12a7 7 0 0 1 14 0c0 5.8-7 12-7 12zM12 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
+  clock: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2',
+  nav: 'M3 11l18-8-8 18-2-8z',
+  ticket: 'M3 9V7a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v2a3 3 0 0 0 0 6v2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-2a3 3 0 0 0 0-6zM14 6v12',
+  coffee: 'M4 9h13v4a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM17 10h1a3 3 0 0 1 0 6h-1M8 3v3M12 3v3',
+  food: 'M7 2v20M4 2v6a3 3 0 0 0 6 0V2M18 22V2c-2.5 1.5-4 4.5-4 8h4',
+  bar: 'M5 4h14l-7 8zM12 12v8M8 20h8',
+  tree: 'M12 22v-5M12 2l6 9h-3l4 6H5l4-6H6z',
+  bag: 'M5 8h14l-1 13H6zM9 8V6a3 3 0 0 1 6 0v2',
+  landmark: 'M3 21h18M5 21V10M19 21V10M9.5 21V10M14.5 21V10M2 10l10-7 10 7z',
+  star: 'M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6L12 16.7l-5.4 2.9 1.1-6-4.5-4.2 6.1-.8z',
+  bed: 'M3 19V6M3 14h18v5M21 19v-5a3 3 0 0 0-3-3h-7v3M7 12a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
+  users: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21a7 7 0 0 1 14 0M16 3.5a4 4 0 0 1 0 7.5M22 21a7 7 0 0 0-4.5-6.5',
+  download: 'M12 3v12M7 10l5 5 5-5M4 21h16',
+  upload: 'M12 15V3M7 8l5-5 5 5M4 21h16',
+  sparkle: 'M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M18 6l-2.5 2.5M8.5 15.5 6 18',
+  edit: 'M4 20h4L19 9l-4-4L4 16zM14 6l4 4'
+};
+const svgIcon = n => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${P[n] || P.pin}"/></svg>`;
+function ic(n) { const s = document.createElement('span'); s.className = 'ic'; s.innerHTML = svgIcon(n); return s; }
+document.querySelectorAll('[data-icon]').forEach(e => { e.classList.add('ic'); e.innerHTML = svgIcon(e.dataset.icon); });
+
+/* category look: icon + gradient */
+function look(cat = '') {
+  const c = cat.toLowerCase();
+  if (/museum|gallery|art|theatre|theater/.test(c)) return ['landmark', 'linear-gradient(135deg,#5b6cff,#8e44ec)'];
+  if (/park|garden|nature/.test(c)) return ['tree', 'linear-gradient(135deg,#2fb86f,#0f8a6a)'];
+  if (/cafe|coffee/.test(c)) return ['coffee', 'linear-gradient(135deg,#b7835a,#7a4e2d)'];
+  if (/bar|pub|nightclub/.test(c)) return ['bar', 'linear-gradient(135deg,#ff5f8f,#9b2c6f)'];
+  if (/food|restaurant|pizza|fast|bakery/.test(c)) return ['food', 'linear-gradient(135deg,#ffb23e,#ff6a2b)'];
+  if (/shop|mall|store|clothes|books|gift|market/.test(c)) return ['bag', 'linear-gradient(135deg,#ff7ab0,#e0457b)'];
+  if (/event|concert|show|music|sport/.test(c)) return ['ticket', 'linear-gradient(135deg,#ff4d6d,#7b2cbf)'];
+  if (/hotel/.test(c)) return ['bed', 'linear-gradient(135deg,#3a4256,#121725)'];
+  if (/view|attraction|monument|memorial|historic|building/.test(c)) return ['star', 'linear-gradient(135deg,#3ab0ff,#1e5bd8)'];
+  return ['pin', 'linear-gradient(135deg,#ff8a3d,#ff5a36)'];
+}
+function photoEl(p, cls = '') {
+  const [i, g] = look(p.cat);
+  const d = el('div', { class: 'photo ' + cls, style: `--g:${g}` }, ic(i));
+  if (p.img && /^https:\/\/upload\.wikimedia\.org\//.test(p.img)) {
+    const im = el('img', { src: p.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
+    im.addEventListener('error', () => im.remove());
+    d.append(im);
+  }
+  return d;
+}
 
 /* ---------- state ---------- */
 const blank = () => ({
-  trip: { name: 'My New York trip', start: '', end: '' },
+  trip: { name: '', start: '', end: '' },
   hotel: null,
   places: [],
   friends: [],
@@ -27,22 +97,16 @@ const blank = () => ({
   alerted: {}
 });
 let S = load();
-let me = null;            // {lat, lon, acc, t}
-let watchId = null;
-let selectedId = null;
-let selectedMode = 'walk';
+let me = null, watchId = null;
+let tab = 'today', prevTab = 'today', selectedId = null, selectedMode = 'walk', selDay = null;
+let exploreCat = 'sights', exploreRan = false;
 const routeCache = new Map();
 
 function load() {
-  try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) return Object.assign(blank(), JSON.parse(raw));
-  } catch (e) { /* private mode */ }
+  try { const raw = localStorage.getItem(KEY); if (raw) return Object.assign(blank(), JSON.parse(raw)); } catch (e) { /* private mode */ }
   return blank();
 }
-function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Could not save on this device'); }
-}
+function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Could not save on this device'); } }
 
 /* ---------- helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -65,624 +129,989 @@ function haversine(a, b) {
   const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(x));
 }
-function fmtDist(m) {
-  const mi = m / 1609.34;
-  if (mi < 0.1) return `${Math.round(m * 3.281)} ft`;
-  return `${mi < 10 ? mi.toFixed(1) : Math.round(mi)} mi`;
-}
-function fmtDur(s) {
-  const m = Math.max(1, Math.round(s / 60));
-  if (m < 60) return `${m} min`;
-  return `${Math.floor(m / 60)} h ${m % 60 ? (m % 60) + ' min' : ''}`.trim();
-}
-function ago(t) {
-  const m = Math.round((Date.now() - t) / 60000);
-  if (m < 1) return 'just now';
-  if (m < 60) return `${m} min ago`;
-  const h = Math.round(m / 60);
-  return h < 24 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
-}
-function dayLabel(iso) {
-  const d = new Date(iso + 'T12:00:00');
-  return d.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
-}
+function fmtDist(m) { const mi = m / 1609.34; if (mi < 0.1) return `${Math.round(m * 3.281)} ft`; return `${mi < 10 ? mi.toFixed(1) : Math.round(mi)} mi`; }
+function fmtDur(s) { const m = Math.max(1, Math.round(s / 60)); if (m < 60) return `${m} min`; return `${Math.floor(m / 60)} h ${m % 60 ? (m % 60) + ' min' : ''}`.trim(); }
+const walkSecs = m => m * GRID / WALK;
+function ago(t) { const m = Math.round((Date.now() - t) / 60000); if (m < 1) return 'just now'; if (m < 60) return `${m} min ago`; const h = Math.round(m / 60); return h < 24 ? `${h} h ago` : `${Math.round(h / 24)} days ago`; }
+const isoToday = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
+const dt = iso => new Date(iso + 'T12:00:00');
+const dayLabel = iso => dt(iso).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
+const shortDate = iso => dt(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+function fmtTime(t) { if (!t) return ''; const [h, m] = t.split(':').map(Number); return new Date(2000, 0, 1, h, m).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }); }
 function tripDays() {
-  const { start, end } = S.trip;
-  if (!start) return [];
-  const out = [];
-  const d = new Date(start + 'T12:00:00'), e = new Date((end || start) + 'T12:00:00');
+  const { start, end } = S.trip; if (!start) return [];
+  const out = [], d = dt(start), e = dt(end || start);
   for (let i = 0; d <= e && i < 60; i++) { out.push(d.toISOString().slice(0, 10)); d.setDate(d.getDate() + 1); }
   return out;
 }
-function origin() {
-  if (me) return { lat: me.lat, lon: me.lon, label: 'your location' };
-  if (S.hotel) return { lat: S.hotel.lat, lon: S.hotel.lon, label: S.hotel.name || 'your hotel' };
-  return null;
-}
+const dayItems = day => S.places.filter(p => p.day === day);            // stops and hotel breaks, in order
+const dayStops = day => dayItems(day).filter(p => p.type !== 'break'); // real places only
+const realPlaces = () => S.places.filter(p => p.type !== 'break');
+const hotelPt = () => S.hotel ? { lat: S.hotel.lat, lon: S.hotel.lon, label: 'your hotel' } : null;
+const mePt = () => me ? { lat: me.lat, lon: me.lon, label: 'you' } : null;
+// Trips are planned from the hotel: travel times and day routes start there.
+// "Near you" lists and alerts use your live location when it is on.
+let fromMe = false;
+const origin = () => (fromMe && me) ? mePt() : (hotelPt() || mePt());
+const nearOrigin = () => mePt() || hotelPt();
 let toastT;
-function toast(msg) {
-  const t = $('#toast');
-  t.textContent = msg; t.hidden = false;
-  clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), 3200);
-}
-async function getJSON(url, opts) {
-  const r = await fetch(url, opts);
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  return r.json();
-}
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), 2600); }
+async function getJSON(url, opts) { const r = await fetch(url, opts); if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); }
 
 /* ---------- map ---------- */
-const map = L.map('map', { zoomControl: false }).setView([NYC.lat, NYC.lon], 13);
-L.control.zoom({ position: 'bottomright' }).addTo(map);
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-  maxZoom: 19, subdomains: 'abc',
-  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-}).addTo(map);
+const map = L.map('map', { zoomControl: false, attributionControl: true }).setView([NYC.lat, NYC.lon], 13);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, subdomains: 'abc', attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map);
 const layers = { places: L.layerGroup().addTo(map), near: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), friends: L.layerGroup().addTo(map) };
 let meMarker = null, meCircle = null;
-const icon = (cls, txt) => L.divIcon({ className: '', html: `<div class="pin ${cls}"><b>${txt}</b></div>`, iconSize: [30, 30], iconAnchor: cls.includes('hotel') || cls.includes('friend') ? [15, 15] : [15, 30] });
 const escTxt = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pinIcon = (cls, txt) => L.divIcon({ className: '', html: `<div class="pin ${cls}"><b>${txt}</b></div>`, iconSize: [34, 34], iconAnchor: /hotel|friend/.test(cls) ? [17, 17] : [17, 34] });
 
+/* the visible part of the map (not covered by the sheet / topbar) */
+function viewPad() {
+  if (DESKTOP()) return { tl: [460, 90], br: [40, 40] };
+  return { tl: [30, 80], br: [30, Math.max(40, innerHeight - sheetY + 20)] };
+}
+function fit(points, maxZoom = 15) {
+  if (!points.length) return;
+  const v = viewPad();
+  if (points.length === 1) return focus(points[0], Math.max(map.getZoom(), maxZoom));
+  map.fitBounds(points, { paddingTopLeft: v.tl, paddingBottomRight: v.br, maxZoom });
+}
+function focus(ll, z = map.getZoom()) {
+  const v = viewPad(), W = map.getSize().x, H = map.getSize().y;
+  const cx = (v.tl[0] + (W - v.br[0])) / 2, cy = (v.tl[1] + (H - v.br[1])) / 2;
+  const pt = map.project(ll, z).subtract([cx - W / 2, cy - H / 2]);
+  map.setView(map.unproject(pt, z), z);
+}
 function drawPlaces() {
   layers.places.clearLayers();
-  if (S.hotel) {
-    L.marker([S.hotel.lat, S.hotel.lon], { icon: icon('hotel', 'H'), zIndexOffset: 500 })
-      .bindTooltip(escTxt(S.hotel.name || 'Hotel')).addTo(layers.places);
-  }
-  const days = tripDays();
-  S.places.forEach(p => {
-    const n = p.day ? (S.places.filter(q => q.day === p.day).indexOf(p) + 1) : '★';
-    const cls = p.done ? 'done' : p.day ? '' : 'wish';
-    L.marker([p.lat, p.lon], { icon: icon(cls, p.done ? '✓' : n) })
-      .bindTooltip(escTxt(p.name) + (p.day && days.length ? ' · ' + escTxt(dayLabel(p.day)) : ''))
-      .on('click', () => openDetail(p.id)).addTo(layers.places);
+  if (S.hotel) L.marker([S.hotel.lat, S.hotel.lon], { icon: pinIcon('hotel', '⌂'), zIndexOffset: 500 }).bindTooltip(escTxt(S.hotel.name || 'Hotel')).addTo(layers.places);
+  realPlaces().forEach(p => {
+    const n = p.day ? dayStops(p.day).indexOf(p) + 1 : '♥';
+    const cls = (p.done ? 'done' : p.day ? '' : 'wish') + (p.id === selectedId ? ' sel' : '');
+    L.marker([p.lat, p.lon], { icon: pinIcon(cls, p.done ? '✓' : n), zIndexOffset: p.id === selectedId ? 900 : 0 })
+      .bindTooltip(escTxt(p.name)).on('click', () => openDetail(p.id)).addTo(layers.places);
   });
 }
 function drawFriends() {
   layers.friends.clearLayers();
-  S.friends.forEach(f => {
-    L.marker([f.lat, f.lon], { icon: icon('friend', escTxt((f.name || '?')[0].toUpperCase())) })
-      .bindTooltip(`${escTxt(f.name || 'Friend')} · ${escTxt(ago(f.t))}`).addTo(layers.friends);
-  });
+  S.friends.forEach(f => L.marker([f.lat, f.lon], { icon: pinIcon('friend', escTxt((f.name || '?')[0].toUpperCase())) })
+    .bindTooltip(`${escTxt(f.name || 'Friend')} · ${escTxt(ago(f.t))}`).addTo(layers.friends));
 }
 function fitAll() {
-  const pts = S.places.map(p => [p.lat, p.lon]);
+  const pts = realPlaces().map(p => [p.lat, p.lon]);
   if (S.hotel) pts.push([S.hotel.lat, S.hotel.lon]);
   if (me) pts.push([me.lat, me.lon]);
-  if (pts.length > 1) map.fitBounds(pts, { padding: [40, 40], maxZoom: 15 });
-  else if (pts.length) map.setView(pts[0], 15);
+  fit(pts);
 }
 
-/* ---------- location ---------- */
-function startLocation() {
-  if (!('geolocation' in navigator)) { toast('This browser cannot share location'); return; }
-  $('#locBtn').textContent = 'Finding you…';
-  watchId = navigator.geolocation.watchPosition(onPos, err => {
-    // Only a refusal ends tracking; timeouts and weak GPS in the city just mean "try again on the next fix".
-    if (err.code === 1) { toast('Location is blocked. Allow it in your browser settings.'); stopLocation(); }
-    else if (!me) toast('Still looking for GPS…');
-  }, { enableHighAccuracy: true, maximumAge: 15000 });
+/* ---------- bottom sheet ---------- */
+const sheet = $('#sheet'), body = $('#sheetBody');
+let sheetY = innerHeight * 0.5, snap = 'mid';
+function snaps() {
+  const top = (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sat')) || 0);
+  return { full: Math.max(76, 70 + top), mid: Math.round(innerHeight * 0.46), low: innerHeight - 64 - 170 };
 }
-function stopLocation() {
-  if (watchId != null) navigator.geolocation.clearWatch(watchId);
-  watchId = null; me = null;
-  if (meMarker) { meMarker.remove(); meCircle.remove(); meMarker = meCircle = null; }
-  $('#locBtn').textContent = 'Show my location';
-  $('#locBtn').setAttribute('aria-pressed', 'false');
-  renderAll();
+function setSnap(s, animate = true) {
+  if (DESKTOP()) return;
+  snap = s; sheetY = snaps()[s];
+  sheet.classList.toggle('dragging', !animate);
+  sheet.style.setProperty('--y', sheetY + 'px');
+  sheet.style.setProperty('--hidden', sheetY + 'px');
+  sheet.dataset.snap = s;
+  body.style.touchAction = s === 'full' ? 'pan-y' : 'none';
 }
-let firstFix = true;
-function onPos(pos) {
-  const prev = me;
-  me = { lat: pos.coords.latitude, lon: pos.coords.longitude, acc: pos.coords.accuracy, t: Date.now() };
-  $('#locBtn').textContent = 'Location on';
-  $('#locBtn').setAttribute('aria-pressed', 'true');
-  const ll = [me.lat, me.lon];
-  if (!meMarker) {
-    meMarker = L.marker(ll, { icon: L.divIcon({ className: '', html: '<div class="me"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }), zIndexOffset: 1000 }).bindTooltip('You').addTo(map);
-    meCircle = L.circle(ll, { radius: me.acc, color: '#1e7bff', weight: 1, fillOpacity: .08 }).addTo(map);
-  } else { meMarker.setLatLng(ll); meCircle.setLatLng(ll).setRadius(me.acc); }
-  if (firstFix) { map.setView(ll, 15); firstFix = false; }
-  checkProximity();
-  // Refresh distances only when moved meaningfully, to spare the routing server.
-  if (!prev || haversine(prev, me) > 40) { routeCache.clear(); renderLists(); if (selectedId) openDetail(selectedId, true); }
+(function drag() {
+  let startY = 0, startSheet = 0, lastY = 0, lastT = 0, vel = 0, active = false, moved = false, fromBody = false;
+  const down = e => {
+    if (DESKTOP()) return;
+    fromBody = e.currentTarget === body;
+    if (fromBody && snap === 'full') return; // full sheet scrolls normally
+    active = true; moved = false; startY = lastY = e.clientY; startSheet = sheetY; lastT = performance.now(); vel = 0;
+  };
+  const move = e => {
+    if (!active) return;
+    const dy = e.clientY - startY;
+    if (!moved && Math.abs(dy) < 6) return;
+    if (!moved) { moved = true; sheet.classList.add('dragging'); try { e.target.setPointerCapture?.(e.pointerId); } catch (_) {} }
+    const s = snaps();
+    sheetY = Math.min(s.low + 40, Math.max(s.full - 20, startSheet + dy));
+    sheet.style.setProperty('--y', sheetY + 'px');
+    const now = performance.now(); vel = (e.clientY - lastY) / Math.max(1, now - lastT); lastY = e.clientY; lastT = now;
+  };
+  const up = () => {
+    if (!active) return; active = false;
+    sheet.classList.remove('dragging');
+    if (!moved) return;
+    const s = snaps();
+    const projected = sheetY + vel * 180;
+    const order = ['full', 'mid', 'low'];
+    const best = order.reduce((a, b) => Math.abs(s[b] - projected) < Math.abs(s[a] - projected) ? b : a);
+    setSnap(best);
+    suppressClick = true; setTimeout(() => (suppressClick = false), 50);
+  };
+  let suppressClick = false;
+  [$('#grab'), body].forEach(t => t.addEventListener('pointerdown', down));
+  addEventListener('pointermove', move, { passive: true });
+  addEventListener('pointerup', up); addEventListener('pointercancel', up);
+  body.addEventListener('click', e => { if (suppressClick) { e.stopPropagation(); e.preventDefault(); } }, true);
+  $('#grab').addEventListener('click', () => setSnap(snap === 'full' ? 'mid' : snap === 'mid' ? 'full' : 'mid'));
+})();
+addEventListener('resize', () => setSnap(snap, false));
+
+/* ---------- navigation ---------- */
+function show(screen) {
+  document.querySelectorAll('.screen').forEach(s => (s.hidden = s.dataset.screen !== screen));
+  body.scrollTop = 0;
+}
+function go(t, opts = {}) {
+  if (t !== 'detail' && t !== 'search') { tab = t; selectedId = null; layers.route.clearLayers(); }
+  document.querySelectorAll('.tabbar button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+  if (t !== 'explore') layers.near.clearLayers();
+  render(t);
+  show(t);
+  if (t === 'plan') drawDayRoute();
+  if (opts.snap) setSnap(opts.snap); else if (snap === 'low') setSnap('mid');
+  drawPlaces();
+}
+document.querySelectorAll('.tabbar button').forEach(b => b.addEventListener('click', () => {
+  if (b.dataset.tab === tab && !selectedId) { setSnap(snap === 'full' ? 'mid' : 'full'); return; }
+  go(b.dataset.tab);
+  if (b.dataset.tab === 'explore' && !exploreRan) findNearby();
+}));
+$('#searchOpen').addEventListener('click', () => { prevTab = tab; go('search', { snap: 'full' }); setTimeout(() => $('#q')?.focus(), 350); });
+function rerender() { const vis = document.querySelector('.screen:not([hidden])')?.dataset.screen || tab; if (vis === 'detail') openDetail(selectedId, true); else if (vis !== 'search' && vis !== 'explore') render(vis); drawPlaces(); drawFriends(); }
+function render(t) {
+  const fn = { today: renderToday, plan: renderPlan, wish: renderWish, explore: renderExplore, me: renderMe, search: renderSearch }[t];
+  if (fn) fn();
 }
 
-/* ---------- proximity alerts ---------- */
-function checkProximity() {
-  if (!me || !S.settings.alerts) return;
-  const now = Date.now();
-  const hits = S.places
-    .filter(p => !p.done)
-    .map(p => ({ p, d: haversine(me, p) }))
-    .filter(x => x.d <= S.settings.radius && (!S.alerted[x.p.id] || now - S.alerted[x.p.id] > ALERT_COOLDOWN))
-    .sort((a, b) => a.d - b.d);
-  if (!hits.length) return;
-  const { p, d } = hits[0];
-  S.alerted[p.id] = now; save();
-  const kind = p.day ? `on your plan for ${dayLabel(p.day)}` : 'on your wishlist';
-  showBanner(p, `${p.name} is ${fmtDist(d)} away`, `It is ${kind}.`);
-  if ('vibrate' in navigator) navigator.vibrate([120, 60, 120]);
-  if ('Notification' in window && Notification.permission === 'granted') {
-    try { new Notification(`${p.name} is nearby`, { body: `${fmtDist(d)} away, ${kind}.`, tag: p.id }); } catch (e) { /* some mobile browsers need a service worker */ }
+/* ---------- action sheet ---------- */
+function actionSheet(title, opts) {
+  const a = $('#actionSheet'), sc = $('#scrim');
+  const close = () => { a.hidden = true; sc.hidden = true; };
+  a.replaceChildren(el('h3', {}, title), ...opts.map(o => el('button', { type: 'button', class: 'opt ' + (o.cls || ''), onclick: () => { close(); o.fn(); } }, ic(o.icon), o.label)),
+    el('button', { type: 'button', class: 'btn block', onclick: close }, 'Cancel'));
+  a.hidden = false; sc.hidden = false; sc.onclick = close;
+}
+function chooseDay(r, after) {
+  const days = tripDays();
+  actionSheet(`Add ${r.name}`, [
+    { icon: 'heart', label: 'Wishlist, any day', cls: 'wish', fn: () => { addPlace(r, null); after && after(); } },
+    ...days.map(d => ({ icon: 'calendar', label: `${dayLabel(d)}${dayStops(d).length ? ` · ${dayStops(d).length} planned` : ''}`, fn: () => { addPlace(r, d); after && after(); } }))
+  ]);
+}
+
+/* ---------- photos from Wikipedia (free, no key) ---------- */
+const photoQueue = []; let photoBusy = false;
+function wantPhoto(p) { if (p.img === undefined && !photoQueue.includes(p)) { photoQueue.push(p); pumpPhotos(); } }
+async function pumpPhotos() {
+  if (photoBusy || !photoQueue.length) return;
+  photoBusy = true;
+  const p = photoQueue.shift();
+  try {
+    const u = new URLSearchParams({ action: 'query', format: 'json', origin: '*', generator: 'search', gsrsearch: `${p.name} New York`, gsrlimit: '1', prop: 'pageimages|description', piprop: 'thumbnail', pithumbsize: '640' });
+    const j = await getJSON(`${API.wiki}?${u}`);
+    const pg = j.query && Object.values(j.query.pages)[0];
+    p.img = pg?.thumbnail?.source || '';
+    if (!p.blurb && pg?.description) p.blurb = pg.description;
+    save(); rerender();
+  } catch (e) { /* offline: try again next session */ }
+  photoBusy = false;
+  setTimeout(pumpPhotos, 250);
+}
+
+/* ---------- hero skyline (generated) ---------- */
+const skyline = (() => {
+  let s = 7; const rnd = () => (s = s * 16807 % 2147483647) / 2147483647;
+  const layer = (base, h, op, w0) => { let x = -10, out = ''; while (x < 420) { const w = w0 + rnd() * w0, hh = h * (.45 + rnd() * .75); out += `<rect x="${x.toFixed(1)}" y="${(base - hh).toFixed(1)}" width="${w.toFixed(1)}" height="${(hh + 40).toFixed(1)}" fill="#fff" opacity="${op}"/>`; if (rnd() > .7) out += `<rect x="${(x + w / 2 - 1).toFixed(1)}" y="${(base - hh - 14).toFixed(1)}" width="2" height="14" fill="#fff" opacity="${op}"/>`; x += w + 2; } return out; };
+  return `<svg class="sky" viewBox="0 0 400 200" preserveAspectRatio="xMidYMax slice" aria-hidden="true"><circle cx="318" cy="58" r="30" fill="#fff" opacity=".22"/>${layer(200, 90, .1, 14)}${layer(200, 60, .14, 18)}<path d="M120 200V92h10V70h4V48h3V30h2v18h3v22h4v22h10v108z" fill="#fff" opacity=".2"/>${layer(205, 34, .2, 22)}</svg>`;
+})();
+
+/* ---------- TODAY ---------- */
+function tripStatus() {
+  const days = tripDays(), t = isoToday();
+  if (!days.length) return { label: 'Plan your trip', day: null };
+  if (t < days[0]) { const n = Math.round((dt(days[0]) - dt(t)) / 864e5); return { label: n === 1 ? 'Tomorrow' : `In ${n} days`, day: days[0] }; }
+  if (t > days[days.length - 1]) return { label: 'Trip complete', day: days[days.length - 1] };
+  return { label: `Day ${days.indexOf(t) + 1} of ${days.length}`, day: t };
+}
+function renderToday() {
+  const box = document.querySelector('[data-screen=today]');
+  const days = tripDays(), st = tripStatus();
+  const hero = el('div', { class: 'hero' });
+  hero.innerHTML = skyline;
+  if (!S.trip.start && !S.hotel && !S.places.length) {
+    hero.append(el('div', { class: 'eyebrow' }, 'Welcome'), el('h2', {}, 'Your New York trip starts here'),
+      el('div', { class: 'meta' }, el('span', {}, 'Plan by day'), el('span', {}, 'Wishlist alerts'), el('span', {}, 'Travel times')));
+    box.replaceChildren(hero,
+      el('div', { class: 'two' },
+        el('button', { type: 'button', class: 'btn primary', onclick: () => go('me', { snap: 'full' }) }, ic('edit'), 'Set up trip'),
+        el('button', { type: 'button', class: 'btn', onclick: loadSample }, ic('sparkle'), 'Try a sample')),
+      el('p', { class: 'sub' }, 'Add your dates and hotel, then search for places. Anything not tied to a day goes on your wishlist, and the app nudges you when you walk past one.'));
+    return;
   }
+  const meta = el('div', { class: 'meta' });
+  if (days.length) meta.append(el('span', {}, `${shortDate(days[0])} – ${shortDate(days[days.length - 1])}`));
+  if (S.hotel) meta.append(el('span', {}, S.hotel.name));
+  hero.append(el('div', { class: 'eyebrow' }, st.label), el('h2', {}, S.trip.name || 'New York'), meta);
+
+  const planned = realPlaces().filter(p => p.day).length, wish = S.places.filter(p => !p.day && !p.done).length, done = S.places.filter(p => p.done).length;
+  const stats = el('div', { class: 'stats' },
+    el('div', { class: 'stat' }, el('b', {}, planned), el('span', {}, 'Planned')),
+    el('div', { class: 'stat' }, el('b', {}, wish), el('span', {}, 'Wishlist')),
+    el('div', { class: 'stat' }, el('b', {}, done), el('span', {}, 'Visited')));
+
+  const kids = [hero, stats];
+  // up next
+  const o = origin();
+  const todayStops = st.day ? dayStops(st.day).filter(p => !p.done) : [];
+  const next = todayStops[0];
+  if (next) {
+    wantPhoto(next);
+    const d = o ? haversine(o, next) : null;
+    kids.push(el('div', { class: 'h-row' }, el('h3', { class: 'sec' }, st.day === isoToday() ? 'Up next' : `First up, ${dt(st.day).toLocaleDateString(undefined, { weekday: 'long' })}`),
+      el('button', { type: 'button', class: 'link', onclick: () => { selDay = st.day; go('plan'); } }, 'See day')),
+    el('button', { type: 'button', class: 'next', onclick: () => openDetail(next.id) }, photoEl(next),
+      el('div', {}, next.time ? el('div', { class: 'time' }, fmtTime(next.time)) : null,
+        el('h4', {}, next.name), el('div', { class: 'sub' }, next.blurb || next.address || ''),
+        el('div', { class: 'row2' }, d != null ? el('span', { class: 'tag' }, ic('walk'), `${fmtDur(walkSecs(d))} from ${o.label}`) : null, el('span', { class: 'tag day' }, `${todayStops.length} left`)))));
+  } else if (days.length) {
+    kids.push(el('div', { class: 'empty' }, el('div', { class: 'big' }, ic('calendar')), el('h3', {}, 'Nothing planned yet'),
+      el('p', { class: 'sub' }, 'Pick a day and add a few places. Search above or move things from your wishlist.'),
+      el('button', { type: 'button', class: 'btn primary', onclick: () => go('plan') }, 'Open plan')));
+  }
+  // wishlist near
+  const near = S.places.filter(p => !p.day && !p.done);
+  const no = nearOrigin();
+  if (near.length) {
+    if (no) near.sort((a, b) => haversine(no, a) - haversine(no, b));
+    kids.push(el('div', { class: 'h-row' }, el('h3', { class: 'sec' }, no ? (me ? 'Wishlist near you' : 'Wishlist near your hotel') : 'Your wishlist'),
+      el('button', { type: 'button', class: 'link', onclick: () => go('wish') }, 'See all')),
+    el('div', { class: 'carousel' }, near.slice(0, 8).map(p => pcard(p, no))));
+  }
+  if (S.friends.length) kids.push(el('h3', { class: 'sec' }, 'Friends'), friendList());
+  box.replaceChildren(...kids);
 }
-function showBanner(p, title, body) {
-  const b = $('#alertBanner');
-  b.replaceChildren(
-    el('div', { class: 'bt' }, el('b', { text: title }), body),
-    el('button', { class: 'go', type: 'button', onclick: () => { b.hidden = true; openDetail(p.id); } }, 'Go'),
-    el('button', { type: 'button', onclick: () => (b.hidden = true) }, 'Later')
-  );
-  b.hidden = false;
+function pcard(p, o) {
+  wantPhoto(p);
+  const ph = photoEl(p);
+  if (o) ph.append(el('span', { class: 'dist' }, `${fmtDist(haversine(o, p))}`));
+  if (!p.day) ph.append(el('span', { class: 'heart' }, ic('heart')));
+  return el('button', { type: 'button', class: 'pcard' + (p.done ? ' done' : ''), onclick: () => openDetail(p.id) }, ph,
+    el('div', { class: 'pbody' }, el('h4', {}, p.name), el('span', { class: 'sub' }, p.done ? 'Visited' : (p.blurb || p.address || p.cat || ''))));
 }
 
-/* ---------- routing ---------- */
-async function route(profile, from, to) {
-  const k = `${profile}|${from.lat.toFixed(4)},${from.lon.toFixed(4)}|${to.lat.toFixed(5)},${to.lon.toFixed(5)}`;
-  if (routeCache.has(k)) return routeCache.get(k);
-  const p = (async () => {
-    try {
-      const j = await getJSON(`${API.route(profile)}${from.lon},${from.lat};${to.lon},${to.lat}?overview=full&geometries=geojson`);
-      const r = j.routes && j.routes[0];
-      if (!r) throw new Error('no route');
-      return { dur: r.duration, dist: r.distance, geo: r.geometry, est: false };
-    } catch (e) {
-      // Fallback: straight-line distance with a Manhattan grid factor and typical city speeds.
-      const dist = haversine(from, to) * 1.3;
-      const speed = profile === 'foot' ? 1.3 : 5.5; // m/s: ~3 mph walking, ~12 mph midtown traffic
-      return { dur: dist / speed, dist, geo: null, est: true };
+/* ---------- PLAN ---------- */
+function renderPlan() {
+  const box = document.querySelector('[data-screen=plan]');
+  const days = tripDays();
+  const addBtn = () => { prevTab = 'plan'; go('search', { snap: 'full' }); };
+  const head = el('div', { class: 'h-row' }, el('div', {}, el('h2', { class: 'title' }, 'Plan'), el('p', { class: 'sub' }, days.length ? `${days.length} days in New York` : 'Add your dates to plan by day')),
+    el('button', { type: 'button', class: 'btn primary', style: 'min-height:40px;padding:0 14px', onclick: addBtn }, ic('plus'), 'Add'));
+  if (!days.length) {
+    box.replaceChildren(head, el('div', { class: 'empty' }, el('div', { class: 'big' }, ic('calendar')), el('h3', {}, 'When are you going?'),
+      el('p', { class: 'sub' }, 'Set your arrival and leaving dates to get a day-by-day plan.'),
+      el('button', { type: 'button', class: 'btn primary', onclick: () => go('me', { snap: 'full' }) }, 'Add dates')));
+    return;
+  }
+  if (!selDay || !days.includes(selDay)) selDay = days.includes(isoToday()) ? isoToday() : days[0];
+  const pills = el('div', { class: 'days' }, days.map(d => el('button', { type: 'button', class: 'daypill' + (dayStops(d).length ? ' has' : ''), 'aria-pressed': String(d === selDay), onclick: () => { selDay = d; renderPlan(); drawDayRoute(); } },
+    el('small', {}, dt(d).toLocaleDateString(undefined, { weekday: 'short' })), el('b', {}, dt(d).getDate()), el('i', {}))));
+  const items = dayItems(selDay), stops = dayStops(selDay), H = hotelPt();
+  const tl = el('div', { class: 'timeline' });
+  if (H) tl.append(hotelRow('Start at your hotel'));
+  let prev = H, n = 0, total = 0;
+  items.forEach(p => {
+    if (p.type === 'break') {
+      if (prev && prev !== H) { tl.append(leg(prev, H)); total += haversine(prev, H); }
+      tl.append(el('button', { type: 'button', class: 'stop brk', onclick: () => breakMenu(p) },
+        el('div', { class: 'rail' }, el('span', { class: 'num' }, ic('bed'))),
+        el('div', { class: 'scard' }, el('div', { class: 'photo', style: `--g:${look('hotel')[1]}` }, ic('bed')),
+          el('div', {}, p.time ? el('div', { class: 'time' }, fmtTime(p.time)) : null, el('h4', {}, 'Break at the hotel'), el('div', { class: 'sub' }, p.notes || 'Rest, change, recharge')))));
+      prev = H; return;
     }
-  })();
-  routeCache.set(k, p);
-  return p;
+    wantPhoto(p); n++;
+    if (prev) { tl.append(leg(prev, p)); total += haversine(prev, p); }
+    tl.append(el('button', { type: 'button', class: 'stop' + (p.done ? ' done' : ''), onclick: () => openDetail(p.id) },
+      el('div', { class: 'rail' }, el('span', { class: 'num' }, p.done ? '✓' : n)),
+      el('div', { class: 'scard' }, photoEl(p), el('div', {}, p.time ? el('div', { class: 'time' }, fmtTime(p.time)) : null, el('h4', {}, p.name), el('div', { class: 'sub' }, p.notes || p.blurb || p.address || '')))));
+    prev = p;
+  });
+  if (H && prev && prev !== H) { tl.append(leg(prev, H)); total += haversine(prev, H); tl.append(hotelRow('Back to your hotel')); }
+  const wishCount = S.places.filter(p => !p.day && !p.done).length;
+  const kids = [head, pills, el('div', { class: 'h-row' }, el('h3', { class: 'sec' }, dayLabel(selDay)),
+    stops.length ? el('span', { class: 'sub', style: 'white-space:nowrap' }, `${fmtDist(total * GRID)} · ${fmtDur(walkSecs(total))} on foot`) : null)];
+  if (stops.length >= 2) kids.push(el('div', { class: 'two' },
+    el('button', { type: 'button', class: 'btn primary', onclick: () => optimizeMenu(selDay) }, ic('sparkle'), 'Best order'),
+    el('button', { type: 'button', class: 'btn', disabled: !H, onclick: () => addBreak(selDay) }, ic('bed'), 'Hotel break')));
+  if (!H && stops.length) kids.push(el('p', { class: 'sub' }, 'Add your hotel in the Trip tab so each day starts and ends there.'));
+  kids.push(tl);
+  kids.push(stops.length
+    ? el('div', { class: 'two' }, el('button', { type: 'button', class: 'btn', onclick: addBtn }, ic('search'), 'Add place'),
+      el('button', { type: 'button', class: 'btn', disabled: !wishCount, onclick: pickFromWishlist }, ic('heart'), 'From wishlist'))
+    : el('div', { class: 'empty' }, el('div', { class: 'big' }, ic('pin')), el('h3', {}, `Nothing on ${dt(selDay).toLocaleDateString(undefined, { weekday: 'long' })} yet`),
+      el('p', { class: 'sub' }, 'Add a few places, then tap Best order and the app sorts them into the shortest loop from your hotel.'),
+      el('div', { class: 'two', style: 'width:100%' }, el('button', { type: 'button', class: 'btn primary', onclick: addBtn }, 'Search'),
+        el('button', { type: 'button', class: 'btn', disabled: !wishCount, onclick: pickFromWishlist }, 'From wishlist'))));
+  box.replaceChildren(...kids);
 }
-function uberEstimate(drive) {
-  // Rough UberX guess for NYC: base + per mile + per minute + fees. Real prices surge.
-  const wait = 5 * 60;
-  const mi = drive.dist / 1609.34, min = drive.dur / 60;
-  const fare = Math.max(12, 3 + 1.75 * mi + 0.75 * min + 3.25);
-  return { dur: drive.dur + wait, lo: Math.round(fare * 0.85), hi: Math.round(fare * 1.35), est: drive.est };
+function hotelRow(label) {
+  return el('button', { type: 'button', class: 'hotelrow', onclick: () => focus([S.hotel.lat, S.hotel.lon], 16) },
+    el('span', { class: 'hic' }, ic('bed')), el('div', {}, el('b', {}, S.hotel.name || 'Hotel'), el('span', { class: 'sub' }, label)));
 }
-function uberLink(p) {
-  const q = new URLSearchParams({ action: 'setPickup', pickup: 'my_location', 'dropoff[latitude]': p.lat, 'dropoff[longitude]': p.lon, 'dropoff[nickname]': p.name });
-  return `https://m.uber.com/ul/?${q}`;
+function leg(a, b) {
+  const d = haversine(a, b), w = walkSecs(d);
+  if (d < 30) return el('div', { class: 'leg' }, el('span', { class: 'line' }), el('span', {}, ''));
+  const far = w > 25 * 60;
+  return el('div', { class: 'leg' }, el('span', { class: 'line' }),
+    el('span', {}, ic(far ? 'train' : 'walk'), far ? `${fmtDist(d * GRID)} · subway or cab, about ${fmtDur(d * GRID / 6 + 300)}` : `${fmtDur(w)} walk · ${fmtDist(d * GRID)}`));
 }
-const gmapsLink = (p, mode) => `https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lon}&travelmode=${mode}`;
+/* draw the day's loop on the map: hotel -> stops -> hotel */
+function drawDayRoute() {
+  layers.route.clearLayers();
+  const H = hotelPt(), pts = [];
+  if (H) pts.push([H.lat, H.lon]);
+  dayItems(selDay).forEach(p => pts.push(p.type === 'break' && H ? [H.lat, H.lon] : [p.lat, p.lon]));
+  if (H && pts.length > 1) pts.push([H.lat, H.lon]);
+  if (pts.length > 1) L.polyline(pts, { color: '#ff5a36', weight: 4, opacity: .75, dashArray: '2 9', lineCap: 'round' }).addTo(layers.route);
+  fit(pts);
+}
 
-/* ---------- search ---------- */
+/* ---------- best order (route optimisation) ---------- */
+// Each run of stops between hotel visits is solved as a loop that starts and ends at the hotel:
+// nearest-neighbour to start, then 2-opt to remove crossings (which is what causes back-and-forth).
+async function costMatrix(pts, profile) {
+  const fallback = () => pts.map(a => pts.map(b => walkSecs(haversine(a, b)) * (profile === 'car' ? WALK / 5.5 : 1)));
+  if (pts.length > 25) return { m: fallback(), real: false };
+  try {
+    const coords = pts.map(p => `${p.lon},${p.lat}`).join(';');
+    const j = await getJSON(`https://routing.openstreetmap.de/routed-${profile}/table/v1/driving/${coords}?annotations=duration`);
+    if (!j.durations || j.durations.some(r => r.some(v => v == null))) throw 0;
+    return { m: j.durations, real: true };
+  } catch (e) { return { m: fallback(), real: false }; }
+}
+function solveLoop(m, n, fixedStart, fixedEnd) {
+  // nodes 1..n are stops; 0 is the hotel (start/end) when fixedStart/fixedEnd
+  const todo = new Set(Array.from({ length: n }, (_, i) => i + 1));
+  const order = [];
+  let cur = fixedStart ? 0 : [...todo][0];
+  if (!fixedStart) { todo.delete(cur); order.push(cur); }
+  while (todo.size) { let best = null; for (const k of todo) if (best == null || m[cur][k] < m[cur][best]) best = k; todo.delete(best); order.push(best); cur = best; }
+  const cost = o => { let c = 0, prev = fixedStart ? 0 : null; for (const k of o) { if (prev != null) c += m[prev][k]; prev = k; } if (fixedEnd) c += m[prev][0]; return c; };
+  let improved = true, bestCost = cost(order);
+  while (improved) {
+    improved = false;
+    for (let i = 0; i < order.length - 1; i++) for (let j = i + 1; j < order.length; j++) {
+      const cand = order.slice(0, i).concat(order.slice(i, j + 1).reverse(), order.slice(j + 1));
+      const c = cost(cand);
+      if (c < bestCost - 1e-6) { order.splice(0, order.length, ...cand); bestCost = c; improved = true; }
+    }
+  }
+  return order;
+}
+function optimizeMenu(day) {
+  actionSheet('Find the best order', [
+    { icon: 'walk', label: 'Best for walking', fn: () => optimizeDay(day, 'foot') },
+    { icon: 'car', label: 'Best for driving or Uber', fn: () => optimizeDay(day, 'car') }
+  ]);
+}
+async function optimizeDay(day, profile) {
+  const H = hotelPt();
+  const items = dayItems(day);
+  // split at hotel breaks; each segment is optimised on its own
+  const segs = [[]]; const breaks = [];
+  items.forEach(p => { if (p.type === 'break') { breaks.push(p); segs.push([]); } else segs[segs.length - 1].push(p); });
+  toast('Finding the shortest route…');
+  const legSum = async seq => { // total time of hotel -> seq -> hotel
+    let t = 0;
+    for (const seg of seq) { const pts = (H ? [H] : []).concat(seg); if (pts.length < 2) continue; const { m } = await costMatrix(pts, profile); let prev = 0; for (let i = 1; i < pts.length; i++) { t += m[prev][i]; prev = i; } if (H) t += m[prev][0]; }
+    return t;
+  };
+  const before = await legSum(segs);
+  let usedReal = true;
+  const newSegs = [];
+  for (const seg of segs) {
+    if (seg.length < 2) { newSegs.push(seg); continue; }
+    const pts = (H ? [H] : []).concat(seg);
+    const { m, real } = await costMatrix(pts, profile); usedReal = usedReal && real;
+    if (H) newSegs.push(solveLoop(m, seg.length, true, true).map(k => seg[k - 1]));      // node 0 is the hotel
+    else newSegs.push([seg[0], ...solveLoop(m, seg.length - 1, true, false).map(k => seg[k])]); // no hotel: keep first stop as start
+  }
+  const after = await legSum(newSegs);
+  const ordered = []; newSegs.forEach((sg, i) => { ordered.push(...sg); if (breaks[i]) ordered.push(breaks[i]); });
+  // write back: keep other days in place, put this day's items in the new order where they were
+  const slots = S.places.map((p, i) => p.day === day ? i : -1).filter(i => i >= 0);
+  slots.forEach((slot, i) => { S.places[slot] = ordered[i]; });
+  save(); renderPlan(); drawDayRoute(); drawPlaces();
+  const saved = before - after;
+  const how = profile === 'foot' ? 'walking' : 'driving';
+  // keep the same time slots, moved along with the new order (10:00 stays the first stop, and so on)
+  const realOrder = ordered.filter(p => p.type !== 'break');
+  const slotsT = realOrder.map(p => p.time).filter(Boolean).sort();
+  let timesOk = true;
+  if (slotsT.length === realOrder.length) realOrder.forEach((p, i) => { p.time = slotsT[i]; });
+  else if (slotsT.length) timesOk = realOrder.filter(p => p.time).every((p, i, a) => i === 0 || p.time >= a[i - 1].time);
+  save(); renderPlan();
+  toast(saved > 60 ? `New order saves about ${fmtDur(saved)} of ${how}${timesOk ? '' : '. Check your times'}` : `This is already the best order for ${how}`);
+  if (!usedReal) console.info('Best order used straight-line distances (routing server unavailable).');
+}
+
+/* ---------- hotel breaks ---------- */
+function addBreak(day) {
+  if (!S.hotel) return toast('Add your hotel first');
+  const stops = dayStops(day);
+  const mk = () => ({ id: uid(), type: 'break', name: 'Break at the hotel', lat: S.hotel.lat, lon: S.hotel.lon, day, time: '', notes: '', done: false, added: Date.now() });
+  const insertAfter = p => { const b = mk(); S.places.splice(S.places.indexOf(p) + 1, 0, b); save(); renderPlan(); drawDayRoute(); toast('Hotel break added'); };
+  actionSheet('Go back to the hotel after…', stops.slice(0, -1).map((p, i) => ({ icon: 'bed', label: `${i + 1}. ${p.name}`, fn: () => insertAfter(p) })));
+}
+function breakMenu(p) {
+  const same = dayItems(p.day);
+  const move = dir => { const all = S.places, i = all.indexOf(p), sib = same[same.indexOf(p) + dir]; if (!sib) return; const j = all.indexOf(sib); [all[i], all[j]] = [all[j], all[i]]; save(); renderPlan(); drawDayRoute(); };
+  actionSheet('Break at the hotel', [
+    { icon: 'back', label: 'Move earlier', fn: () => move(-1) },
+    { icon: 'back', label: 'Move later', fn: () => move(1) },
+    { icon: 'trash', label: 'Remove break', fn: () => { S.places = S.places.filter(x => x !== p); save(); renderPlan(); drawDayRoute(); } }
+  ]);
+}
+function pickFromWishlist() {
+  const o = origin();
+  const items = S.places.filter(p => !p.day && !p.done);
+  if (o) items.sort((a, b) => haversine(o, a) - haversine(o, b));
+  actionSheet(`Move to ${dayLabel(selDay)}`, items.map(p => ({ icon: 'heart', cls: 'wish', label: p.name, fn: () => { p.day = selDay; S.places.push(S.places.splice(S.places.indexOf(p), 1)[0]); save(); rerender(); toast(`Added to ${dt(selDay).toLocaleDateString(undefined, { weekday: 'long' })}`); } })));
+}
+
+/* ---------- WISHLIST ---------- */
+function renderWish() {
+  const box = document.querySelector('[data-screen=wish]');
+  const items = S.places.filter(p => !p.day);
+  const o = nearOrigin();
+  if (o) items.sort((a, b) => (a.done - b.done) || haversine(o, a) - haversine(o, b));
+  const head = el('div', { class: 'h-row' }, el('div', {}, el('h2', { class: 'title' }, 'Wishlist'),
+    el('p', { class: 'sub' }, items.length ? (o ? `Closest to ${o.label} first` : 'Turn on location to sort by distance') : 'Places for any day')),
+    el('button', { type: 'button', class: 'btn primary', style: 'min-height:40px;padding:0 14px', onclick: () => { prevTab = 'wish'; go('search', { snap: 'full' }); } }, ic('plus'), 'Add'));
+  if (!items.length) {
+    box.replaceChildren(head, el('div', { class: 'empty' }, el('div', { class: 'big', style: 'background:var(--wish-soft);color:var(--wish)' }, ic('heart')), el('h3', {}, 'Save places for any day'),
+      el('p', { class: 'sub' }, 'Add spots you would love to see if you are nearby. With location on, the app tells you when you walk close to one.'),
+      el('div', { class: 'two', style: 'width:100%' }, el('button', { type: 'button', class: 'btn primary', onclick: () => { prevTab = 'wish'; go('search', { snap: 'full' }); } }, 'Search'),
+        el('button', { type: 'button', class: 'btn', onclick: () => { go('explore'); findNearby(); } }, 'Explore'))));
+    return;
+  }
+  box.replaceChildren(head, el('div', { class: 'grid2' }, items.map(p => pcard(p, o))));
+}
+
+/* ---------- SEARCH ---------- */
+const POPULAR = [
+  ['Statue of Liberty', 'Liberty Island', 40.6892, -74.0445, 'monument'],
+  ['Central Park', 'Manhattan', 40.7829, -73.9654, 'park'],
+  ['Times Square', 'Midtown', 40.758, -73.9855, 'attraction'],
+  ['Empire State Building', '20 W 34th St', 40.7484, -73.9857, 'attraction'],
+  ['The Metropolitan Museum of Art', '1000 5th Ave', 40.7794, -73.9632, 'museum'],
+  ['Brooklyn Bridge', 'Lower Manhattan', 40.7061, -73.9969, 'attraction'],
+  ['High Line', 'Chelsea', 40.748, -74.0048, 'park'],
+  ['National September 11 Memorial', 'Lower Manhattan', 40.7115, -74.0134, 'memorial'],
+  ['Top of the Rock', '30 Rockefeller Plaza', 40.7593, -73.9794, 'viewpoint'],
+  ['Grand Central Terminal', '89 E 42nd St', 40.7527, -73.9772, 'attraction'],
+  ['Museum of Modern Art', '11 W 53rd St', 40.7614, -73.9776, 'museum'],
+  ['Chelsea Market', '75 9th Ave', 40.7424, -74.0061, 'food'],
+  ['DUMBO', 'Brooklyn', 40.7033, -73.9881, 'viewpoint'],
+  ['Katz\'s Delicatessen', '205 E Houston St', 40.7223, -73.9874, 'food']
+].map(([name, address, lat, lon, cat]) => ({ name, address, lat, lon, cat }));
+function renderSearch() {
+  const box = document.querySelector('[data-screen=search]');
+  const input = el('input', { id: 'q', type: 'search', placeholder: 'Museums, food, an address…', autocomplete: 'off', enterkeyhint: 'search', 'aria-label': 'Search' });
+  const results = el('div', {});
+  const popular = el('div', {}, resultList(POPULAR, 'Popular in New York'));
+  const run = async (q, viaEnter) => {
+    const local = POPULAR.filter(r => r.name.toLowerCase().includes(q.toLowerCase()));
+    results.replaceChildren(local.length ? resultList(local, 'Top picks') : el('div', { class: 'spin' }, 'Searching…'));
+    try {
+      const res = await suggest(q);
+      if (input.value.trim() !== q) return; // a newer search is on its way
+      const seen = new Set(local.map(r => r.name.toLowerCase()));
+      const rest = res.filter(r => !seen.has(r.name.toLowerCase()));
+      results.replaceChildren(...[local.length ? resultList(local, 'Top picks') : null, rest.length ? resultList(rest, 'Places') : null].filter(Boolean));
+      if (!local.length && !rest.length) results.replaceChildren(el('p', { class: 'sub' }, 'No matches yet. Keep typing, or add a street or neighborhood.'));
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      if (viaEnter) { try { const r2 = await searchPlaces(q); results.replaceChildren(resultList(r2, 'Results')); return; } catch (e) {} }
+      if (!local.length) results.replaceChildren(el('p', { class: 'err' }, 'Search is not reachable right now. Check your connection.'));
+    }
+  };
+  let t;
+  input.addEventListener('input', () => {
+    clearTimeout(t);
+    const q = input.value.trim();
+    popular.hidden = q.length > 0;
+    if (q.length < 2) { results.replaceChildren(); return; }
+    t = setTimeout(() => run(q), 280);
+  });
+  const form = el('form', { class: 'searchbox', onsubmit: e => { e.preventDefault(); const q = input.value.trim(); if (q) { input.blur(); clearTimeout(t); run(q, true); } } },
+    ic('search'), input);
+  box.replaceChildren(el('div', { class: 'h-row' }, el('h2', { class: 'title' }, 'Search'), el('button', { type: 'button', class: 'link', onclick: () => go(prevTab) }, 'Done')),
+    form, results, popular);
+}
+/* Autocomplete: Photon (komoot, OpenStreetMap data, free, made for search-as-you-type), biased to the hotel or NYC. */
+let suggestCtl = null;
+async function suggest(q, extra = {}) {
+  suggestCtl?.abort(); suggestCtl = new AbortController();
+  const c = hotelPt() || NYC;
+  const u = new URLSearchParams({ q, limit: '8', lat: c.lat, lon: c.lon, bbox: '-74.27,40.48,-73.68,40.93', lang: 'en', ...extra });
+  const j = await getJSON(`https://photon.komoot.io/api/?${u}`, { signal: suggestCtl.signal });
+  return (j.features || []).map(f => {
+    const p = f.properties || {}, [lon, lat] = f.geometry.coordinates;
+    const street = [p.housenumber, p.street].filter(Boolean).join(' ');
+    const name = p.name || street || q;
+    return { name, address: [street !== name ? street : '', p.district || p.locality, p.city || p.county].filter(Boolean).join(', '), lat, lon, cat: (p.osm_value || p.osm_key || '').replace(/_/g, ' ') };
+  }).filter(r => r.name);
+}
+function resultList(items, title) {
+  const o = origin();
+  return el('div', { class: 'group' }, el('h3', {}, title), el('div', { class: 'list' }, items.map(r => {
+    const [i, g] = look(r.cat);
+    const on = S.places.some(p => p.type !== 'break' && (p.name === r.name ? haversine(p, r) < 60 : haversine(p, r) < 8));
+    return el('div', { class: 'row' },
+      el('span', { class: 'tile', style: `--g:${g}` }, ic(i)),
+      el('button', { type: 'button', class: 'txt', style: 'border:0;background:none;text-align:left;padding:0', onclick: () => focus([r.lat, r.lon], 16) },
+        el('b', {}, r.name), el('span', {}, [r.address, o ? fmtDist(haversine(o, r)) : ''].filter(Boolean).join(' · '))),
+      el('button', { type: 'button', class: 'add' + (on ? ' on' : ''), 'aria-label': on ? 'On your list' : 'Add', onclick: e => { if (on) return toast('Already on your list'); const b = e.currentTarget; chooseDay(r, () => { b.classList.add('on'); b.replaceChildren(ic('check')); }); } }, ic(on ? 'check' : 'plus')));
+  })));
+}
 async function searchPlaces(q) {
-  const u = new URLSearchParams({ q, format: 'jsonv2', limit: '6', addressdetails: '1', viewbox: NYC_VIEWBOX, bounded: '0', countrycodes: 'us' });
+  const u = new URLSearchParams({ q, format: 'jsonv2', limit: '8', addressdetails: '1', viewbox: NYC_VIEWBOX, bounded: '0', countrycodes: 'us' });
   const j = await getJSON(`${API.search}?${u}`, { headers: { 'Accept-Language': 'en' } });
-  return j.map(r => ({
-    name: r.name || r.display_name.split(',')[0],
-    address: shortAddr(r),
-    lat: +r.lat, lon: +r.lon,
-    cat: r.type || r.category || ''
-  }));
+  return j.map(r => ({ name: r.name || r.display_name.split(',')[0], address: shortAddr(r), lat: +r.lat, lon: +r.lon, cat: r.type || r.category || '' }));
 }
 function shortAddr(r) {
   const a = r.address || {};
   const parts = [[a.house_number, a.road].filter(Boolean).join(' '), a.neighbourhood || a.suburb, a.city || a.borough || a.town].filter(Boolean);
   return parts.length ? parts.join(', ') : r.display_name.split(',').slice(1, 4).join(',').trim();
 }
-function wireSearch(formSel, inputSel, outSel, defaultDay) {
-  $(formSel).addEventListener('submit', async e => {
-    e.preventDefault();
-    const q = $(inputSel).value.trim();
-    const out = $(outSel);
-    if (!q) { out.replaceChildren(); return; }
-    out.replaceChildren(el('div', { class: 'spin' }, 'Searching…'));
-    try {
-      const res = await searchPlaces(q);
-      if (!res.length) { out.replaceChildren(el('p', { class: 'hint' }, 'No matches. Try adding the street or neighborhood.')); return; }
-      out.replaceChildren(el('div', { class: 'results' }, res.map(r => resultCard(r, defaultDay, () => { out.replaceChildren(); $(inputSel).value = ''; }))));
-    } catch (err) {
-      out.replaceChildren(el('p', { class: 'err' }, 'Search is not reachable right now. Check your connection and try again.'));
-    }
-  });
-}
-function resultCard(r, defaultDay, done) {
-  const days = tripDays();
-  const sel = el('select', { 'aria-label': 'Add to day' },
-    el('option', { value: '' }, 'Wishlist (any day)'),
-    days.map(d => el('option', { value: d }, dayLabel(d))));
-  if (defaultDay !== null && days.length) sel.value = defaultDay || days[0];
-  const o = origin();
-  return el('div', { class: 'res' },
-    el('div', { class: 't' }, r.name),
-    el('div', { class: 's' }, [r.address, o ? `${fmtDist(haversine(o, r))} from ${o.label}` : ''].filter(Boolean).join(' · ')),
-    el('div', { class: 'acts' }, days.length ? sel : null,
-      el('button', { type: 'button', class: 'primary', onclick: () => { addPlace(r, days.length ? sel.value || null : null); done(); } }, 'Add'),
-      el('button', { type: 'button', onclick: () => map.setView([r.lat, r.lon], 16) }, 'Show on map')));
-}
-function addPlace(r, day, quiet) {
-  if (S.places.some(p => Math.abs(p.lat - r.lat) < 1e-5 && Math.abs(p.lon - r.lon) < 1e-5)) { if (!quiet) toast('Already on your list'); return; }
-  const p = { id: uid(), name: r.name, address: r.address || '', lat: r.lat, lon: r.lon, cat: r.cat || '', notes: '', day: day || null, done: false, added: Date.now() };
-  S.places.push(p); save(); renderAll();
-  if (!quiet) toast(day ? `Added to ${dayLabel(day)}` : 'Added to your wishlist');
+function addPlace(r, day) {
+  if (S.places.some(p => Math.abs(p.lat - r.lat) < 1e-5 && Math.abs(p.lon - r.lon) < 1e-5)) { toast('Already on your list'); return; }
+  const p = { id: uid(), name: r.name, address: r.address || '', lat: r.lat, lon: r.lon, cat: r.cat || '', notes: '', time: '', day: day || null, done: false, added: Date.now() };
+  S.places.push(p); save(); wantPhoto(p); rerender();
+  toast(day ? `Added to ${dt(day).toLocaleDateString(undefined, { weekday: 'long' })}` : 'Added to your wishlist');
   return p;
 }
 
-/* ---------- lists ---------- */
-function itemRow(p, idx) {
-  const o = origin();
-  const d = o ? fmtDist(haversine(o, p)) : '';
-  const badge = p.done ? el('span', { class: 'badge done' }, '✓') : el('span', { class: 'badge' + (p.day ? '' : ' wish') }, p.day ? String(idx + 1) : '★');
-  return el('button', { type: 'button', class: 'item' + (p.done ? ' isdone' : ''), onclick: () => openDetail(p.id) },
-    badge,
-    el('div', {}, el('div', { class: 't' }, p.name), el('div', { class: 's' }, p.notes || p.address || p.cat)),
-    el('div', { class: 'd' }, d));
+/* ---------- DETAIL ---------- */
+async function route(profile, from, to) {
+  const k = `${profile}|${from.lat.toFixed(4)},${from.lon.toFixed(4)}|${to.lat.toFixed(5)},${to.lon.toFixed(5)}`;
+  if (routeCache.has(k)) return routeCache.get(k);
+  const pr = (async () => {
+    try {
+      const j = await getJSON(`${API.route(profile)}${from.lon},${from.lat};${to.lon},${to.lat}?overview=full&geometries=geojson`);
+      const r = j.routes && j.routes[0]; if (!r) throw new Error('no route');
+      return { dur: r.duration, dist: r.distance, geo: r.geometry, est: false };
+    } catch (e) {
+      const dist = haversine(from, to) * GRID;
+      return { dur: dist / (profile === 'foot' ? WALK : 5.5), dist, geo: null, est: true }; // ~12 mph midtown traffic
+    }
+  })();
+  routeCache.set(k, pr);
+  return pr;
 }
-function renderPlan() {
-  const out = $('#planList');
-  const days = tripDays();
-  const kids = [];
-  if (S.hotel) {
-    kids.push(el('button', { type: 'button', class: 'item', onclick: () => { map.setView([S.hotel.lat, S.hotel.lon], 16); } },
-      el('span', { class: 'badge hotel' }, 'H'),
-      el('div', {}, el('div', { class: 't' }, S.hotel.name || 'Hotel'), el('div', { class: 's' }, S.hotel.address || '')),
-      el('div', { class: 'd' }, me ? fmtDist(haversine(me, S.hotel)) : '')));
-  }
-  if (!S.hotel && !S.places.length) {
-    kids.push(el('div', { class: 'empty' },
-      el('h3', {}, 'Start your trip'),
-      el('p', { class: 'hint' }, 'Add your dates and hotel in the Trip tab, then search for places above. Or load a sample New York trip to look around.'),
-      el('div', { class: 'row wrap' },
-        el('button', { type: 'button', class: 'primary', onclick: () => switchTab('trip') }, 'Add hotel and dates'),
-        el('button', { type: 'button', onclick: loadSample }, 'Load sample trip'))));
-  } else if (!days.length) {
-    kids.push(el('div', { class: 'empty' }, el('p', { class: 'hint' }, 'Add your arrival and leaving dates in the Trip tab to plan by day. Until then, places go to your wishlist.')));
-  }
-  days.forEach(day => {
-    const items = S.places.filter(p => p.day === day);
-    kids.push(el('div', { class: 'day' },
-      el('div', { class: 'dayhead' }, el('h3', {}, dayLabel(day)), el('span', {}, items.length ? `${items.length} ${items.length === 1 ? 'stop' : 'stops'}` : '')),
-      items.length ? items.map(itemRow) : el('div', { class: 'dropzone' }, 'Nothing planned. Search above or move a wishlist place here.')));
-  });
-  const orphans = S.places.filter(p => p.day && !days.includes(p.day));
-  if (orphans.length) kids.push(el('div', { class: 'day' }, el('div', { class: 'dayhead' }, el('h3', {}, 'Outside your dates')), orphans.map(itemRow)));
-  out.replaceChildren(...kids);
+function uberEstimate(drive) {
+  // Rough UberX guess for NYC: base + per mile + per minute + fees. Real prices surge.
+  const mi = drive.dist / 1609.34, min = drive.dur / 60;
+  const fare = Math.max(12, 3 + 1.75 * mi + 0.75 * min + 3.25);
+  return { dur: drive.dur + 300, lo: Math.round(fare * 0.85), hi: Math.round(fare * 1.35) };
 }
-function renderWish() {
-  const items = S.places.filter(p => !p.day);
-  const o = origin();
-  if (o) items.sort((a, b) => (a.done - b.done) || haversine(o, a) - haversine(o, b));
-  $('#wishList').replaceChildren(...(items.length
-    ? [el('p', { class: 'hint' }, o ? `Closest to ${o.label} first.` : 'Turn on your location to sort by distance.'), ...items.map(itemRow)]
-    : [el('div', { class: 'empty' }, el('h3', {}, 'Your wishlist is empty'), el('p', { class: 'hint' }, 'Add the places you would like to see if you happen to be nearby. Search above, or add them from the Nearby tab.'))]));
-}
-function renderLists() { renderPlan(); renderWish(); renderFriends(); }
-function renderHeader() {
-  $('#tripName').textContent = S.trip.name || 'My New York trip';
-  const days = tripDays();
-  const bits = [];
-  if (days.length) bits.push(`${new Date(days[0] + 'T12:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} to ${new Date(days[days.length - 1] + 'T12:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`);
-  if (S.hotel) bits.push(S.hotel.name);
-  const wish = S.places.filter(p => !p.day && !p.done).length;
-  if (wish) bits.push(`${wish} on wishlist`);
-  $('#tripSub').textContent = bits.join(' · ') || 'Add your hotel to get started';
-}
-function renderAll() { renderHeader(); renderLists(); drawPlaces(); drawFriends(); }
+const uberLink = p => `https://m.uber.com/ul/?${new URLSearchParams({ action: 'setPickup', pickup: 'my_location', 'dropoff[latitude]': p.lat, 'dropoff[longitude]': p.lon, 'dropoff[nickname]': p.name })}`;
+const mapsLink = (p, mode) => `https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lon}&travelmode=${mode}`;
 
-/* ---------- detail ---------- */
 async function openDetail(id, refresh) {
   const p = S.places.find(x => x.id === id);
-  if (!p) return closeDetail();
+  if (!p) { go(tab); return; }
+  if (p.type === 'break') return breakMenu(p);
+  if (!refresh && document.querySelector('[data-screen=detail]').hidden) prevTab = tab;
   selectedId = id;
-  const box = $('#detail');
-  document.querySelectorAll('.view[data-view]').forEach(v => (v.hidden = true));
-  box.hidden = false;
-  if (!refresh) { $('.views').scrollTop = 0; map.setView([p.lat, p.lon], Math.max(map.getZoom(), 15)); }
-  const days = tripDays();
-  const o = origin();
+  wantPhoto(p);
+  const box = document.querySelector('[data-screen=detail]');
+  const days = tripDays(), o = origin();
+  const hero = el('div', { class: 'dhero' }, photoEl(p),
+    el('button', { type: 'button', class: 'roundbtn l', 'aria-label': 'Back', onclick: () => go(prevTab) }, ic('back')),
+    el('button', { type: 'button', class: 'roundbtn r', 'aria-label': 'Show on map', onclick: () => { focus([p.lat, p.lon], 16); setSnap('low'); } }, ic('pin')),
+    p.img ? el('span', { class: 'credit' }, 'Photo: Wikipedia') : null);
+  const tags = el('div', { class: 'tags' },
+    p.day ? el('span', { class: 'tag day' }, ic('calendar'), dt(p.day).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })) : el('span', { class: 'tag wish' }, ic('heart'), 'Wishlist'),
+    p.time ? el('span', { class: 'tag' }, ic('clock'), fmtTime(p.time)) : null,
+    p.done ? el('span', { class: 'tag ok' }, ic('check'), 'Visited') : null,
+    p.cat ? el('span', { class: 'tag' }, p.cat.replace(/_/g, ' ')) : null);
   const modes = el('div', { class: 'modes' });
-  const daySel = el('select', { 'aria-label': 'Day', onchange: e => { p.day = e.target.value || null; save(); renderAll(); openDetail(id, true); } },
-    el('option', { value: '' }, 'Wishlist (any day)'),
-    days.map(d => el('option', { value: d }, dayLabel(d))));
+  const daySel = el('select', { onchange: e => { p.day = e.target.value || null; save(); rerender(); } },
+    el('option', { value: '' }, 'Wishlist, any day'), days.map(d => el('option', { value: d }, dayLabel(d))));
   daySel.value = p.day || '';
-  const notes = el('textarea', { class: 'notes', placeholder: 'Notes: tickets, opening hours, who recommended it', 'aria-label': 'Notes' });
-  notes.value = p.notes || '';
-  notes.addEventListener('change', () => { p.notes = notes.value; save(); renderLists(); });
-  const sameDay = p.day ? S.places.filter(q => q.day === p.day) : [];
-  const move = dir => { const all = S.places; const i = all.indexOf(p); const sib = sameDay[sameDay.indexOf(p) + dir]; if (!sib) return; const j = all.indexOf(sib); [all[i], all[j]] = [all[j], all[i]]; save(); renderAll(); openDetail(id, true); };
-  box.replaceChildren(el('div', { class: 'detail' },
-    el('button', { type: 'button', class: 'back', onclick: closeDetail }, '‹ Back'),
-    el('div', {}, el('h2', {}, p.name), el('p', { class: 'addr' }, [p.address, p.cat].filter(Boolean).join(' · '))),
-    o ? el('div', { class: 'from' }, `Travel times from ${o.label}`) : el('div', { class: 'empty' }, el('p', { class: 'hint' }, 'Turn on your location or add your hotel to see travel times.')),
+  const time = el('input', { type: 'time', value: p.time || '', onchange: e => { p.time = e.target.value; save(); rerender(); } });
+  const notes = el('textarea', { placeholder: 'Tickets, opening hours, who recommended it…' }); notes.value = p.notes || '';
+  notes.addEventListener('change', () => { p.notes = notes.value; save(); });
+  const same = p.day ? dayStops(p.day) : [];
+  const move = dir => { const all = S.places, i = all.indexOf(p), sib = same[same.indexOf(p) + dir]; if (!sib) return; const j = all.indexOf(sib); [all[i], all[j]] = [all[j], all[i]]; save(); rerender(); };
+  const del = el('button', { type: 'button', class: 'act', onclick: e => {
+    const b = e.currentTarget;
+    if (b.dataset.armed) { S.places = S.places.filter(x => x !== p); delete S.alerted[p.id]; save(); go(prevTab); toast('Removed'); drawPlaces(); return; }
+    b.dataset.armed = '1'; b.lastChild.textContent = 'Tap again'; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.lastChild.textContent = 'Remove'; } }, 3000);
+  } }, ic('trash'), el('span', {}, 'Remove'));
+  box.replaceChildren(hero,
+    el('div', { class: 'dtitle' }, el('h2', {}, p.name), tags),
+    p.blurb || p.address ? el('p', { class: 'blurb' }, [p.blurb, p.address].filter(Boolean).join(' · ')) : null,
+    o ? el('div', { class: 'h-row' }, el('h3', { class: 'sec' }, `Getting there from ${o.label}`),
+      me && S.hotel ? el('button', { type: 'button', class: 'link', onclick: () => { fromMe = !fromMe; openDetail(id, true); } }, fromMe ? 'From hotel' : 'From me') : null)
+      : el('div', { class: 'empty' }, el('p', { class: 'sub' }, 'Add your hotel in the Trip tab to see travel times.')),
     o ? modes : null,
-    el('div', { class: 'acts2' },
-      el('a', { href: gmapsLink(p, 'transit'), target: '_blank', rel: 'noopener' }, 'Subway directions'),
-      el('a', { href: uberLink(p), target: '_blank', rel: 'noopener' }, 'Open in Uber'),
-      el('a', { href: gmapsLink(p, 'walking'), target: '_blank', rel: 'noopener' }, 'Walk in Maps')),
+    el('div', { class: 'actions' },
+      el('a', { class: 'act', href: mapsLink(p, 'transit'), target: '_blank', rel: 'noopener' }, ic('train'), 'Subway'),
+      el('a', { class: 'act', href: uberLink(p), target: '_blank', rel: 'noopener' }, ic('taxi'), 'Uber'),
+      el('button', { type: 'button', class: 'act' + (p.done ? ' on' : ''), onclick: () => { p.done = !p.done; save(); rerender(); toast(p.done ? 'Marked as visited' : 'Marked as not visited'); } }, ic('check'), p.done ? 'Visited' : 'Visited?'),
+      del),
     el('div', { class: 'card form' },
-      el('label', {}, 'Plan for', daySel),
-      sameDay.length > 1 ? el('div', { class: 'row' },
-        el('button', { type: 'button', onclick: () => move(-1), disabled: sameDay[0] === p }, 'Move earlier'),
-        el('button', { type: 'button', onclick: () => move(1), disabled: sameDay[sameDay.length - 1] === p }, 'Move later')) : null,
-      el('label', {}, 'Notes', notes),
-      el('div', { class: 'row wrap' },
-        el('button', { type: 'button', class: p.done ? '' : 'primary', onclick: () => { p.done = !p.done; save(); renderAll(); openDetail(id, true); } }, p.done ? 'Mark not visited' : 'Mark visited'),
-        el('button', { type: 'button', class: 'danger', onclick: e => confirmDelete(e.currentTarget, p) }, 'Remove')))));
-  if (!o) return;
+      el('div', { class: 'two' }, el('label', { class: 'field' }, 'Plan for', daySel), el('label', { class: 'field' }, 'Time', time)),
+      same.length > 1 ? el('div', { class: 'two' },
+        el('button', { type: 'button', class: 'btn', disabled: same[0] === p, onclick: () => move(-1) }, 'Move earlier'),
+        el('button', { type: 'button', class: 'btn', disabled: same[same.length - 1] === p, onclick: () => move(1) }, 'Move later')) : null,
+      el('label', { class: 'field' }, 'Notes', notes)));
+  show('detail');
+  if (!refresh) { body.scrollTop = 0; if (!DESKTOP() && snap !== 'full') setSnap('mid'); }
+  drawPlaces();
+  if (!o) { if (!refresh) focus([p.lat, p.lon], 16); return; }
   modes.replaceChildren(el('div', { class: 'spin' }, 'Working out travel times…'));
   const [walk, drive] = await Promise.all([route('foot', o, p), route('car', o, p)]);
   if (selectedId !== id) return;
   const uber = uberEstimate(drive);
-  const card = (key, k, v, x) => el('div', { class: 'mode' + (selectedMode === key ? ' sel' : ''), role: 'button', tabindex: '0', onclick: () => { selectedMode = key; openDetail(id, true); } },
-    el('span', { class: 'k' }, k), el('span', { class: 'v' }, v), el('span', { class: 'x' }, x));
+  const card = (key, icon, k, v, x) => el('button', { type: 'button', class: 'mode' + (selectedMode === key ? ' sel' : ''), onclick: () => { selectedMode = key; openDetail(id, true); } },
+    el('span', { class: 'k' }, ic(icon), k), el('span', { class: 'v' }, v), el('span', { class: 'x' }, x));
   modes.replaceChildren(
-    card('walk', 'Walk', fmtDur(walk.dur), fmtDist(walk.dist) + (walk.est ? ' · estimate' : '')),
-    card('drive', 'Drive', fmtDur(drive.dur), fmtDist(drive.dist) + (drive.est ? ' · estimate' : '') + ' · no traffic'),
-    card('uber', 'Uber', fmtDur(uber.dur), `About $${uber.lo} to $${uber.hi} · incl. 5 min pickup`),
-    card('straight', 'As the crow flies', fmtDist(haversine(o, p)), 'Straight line'));
+    card('walk', 'walk', 'Walk', fmtDur(walk.dur), fmtDist(walk.dist) + (walk.est ? ' · estimate' : '')),
+    card('drive', 'car', 'Drive', fmtDur(drive.dur), fmtDist(drive.dist) + ' · no traffic'),
+    card('uber', 'taxi', 'Uber', fmtDur(uber.dur), `About $${uber.lo}–${uber.hi}`),
+    card('line', 'nav', 'Straight line', fmtDist(haversine(o, p)), 'As the crow flies'));
   layers.route.clearLayers();
-  const geo = selectedMode === 'walk' ? walk.geo : (selectedMode === 'drive' || selectedMode === 'uber') ? drive.geo : null;
-  if (geo) L.geoJSON(geo, { style: { color: selectedMode === 'walk' ? '#1e7bff' : '#ff5a36', weight: 5, opacity: .85, dashArray: selectedMode === 'walk' ? '2 8' : null, lineCap: 'round' } }).addTo(layers.route);
-  else L.polyline([[o.lat, o.lon], [p.lat, p.lon]], { color: '#646b7d', weight: 2, dashArray: '4 6' }).addTo(layers.route);
-  if (!refresh) map.fitBounds([[o.lat, o.lon], [p.lat, p.lon]], { padding: [50, 50], maxZoom: 16 });
-}
-function confirmDelete(btn, p) {
-  if (btn.dataset.armed) { S.places = S.places.filter(x => x !== p); delete S.alerted[p.id]; save(); closeDetail(); renderAll(); toast('Removed'); return; }
-  btn.dataset.armed = '1'; btn.textContent = 'Tap again to remove';
-  setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = 'Remove'; } }, 3000);
-}
-function closeDetail() {
-  selectedId = null; layers.route.clearLayers();
-  $('#detail').hidden = true;
-  showView(currentTab);
+  const geo = selectedMode === 'walk' ? walk.geo : selectedMode === 'line' ? null : drive.geo;
+  if (geo) L.geoJSON(geo, { style: { color: selectedMode === 'walk' ? '#1e7bff' : '#ff5a36', weight: 6, opacity: .9, dashArray: selectedMode === 'walk' ? '1 10' : null, lineCap: 'round' } }).addTo(layers.route);
+  else L.polyline([[o.lat, o.lon], [p.lat, p.lon]], { color: '#6b7080', weight: 3, dashArray: '4 8' }).addTo(layers.route);
+  if (!refresh) fit([[o.lat, o.lon], [p.lat, p.lon]], 16);
 }
 
-/* ---------- tabs ---------- */
-let currentTab = 'plan';
-function showView(t) { document.querySelectorAll('.view[data-view]').forEach(v => (v.hidden = v.dataset.view !== t)); }
-function switchTab(t) {
-  currentTab = t;
-  document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === t)));
-  $('#detail').hidden = true; selectedId = null; layers.route.clearLayers();
-  showView(t);
-  if (t !== 'near') layers.near.clearLayers();
-}
-document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.tab)));
-
-/* ---------- nearby (Overpass) ---------- */
+/* ---------- EXPLORE (Overpass + events) ---------- */
 const CATS = {
-  sights: ['nwr["tourism"~"attraction|museum|gallery|viewpoint|artwork"]', 'nwr["historic"~"monument|memorial|building"]'],
-  food: ['nwr["amenity"~"restaurant|fast_food"]'],
-  coffee: ['nwr["amenity"="cafe"]'],
-  bars: ['nwr["amenity"~"bar|pub"]'],
-  parks: ['nwr["leisure"~"park|garden"]'],
-  shops: ['nwr["shop"~"mall|department_store|books|gift|clothes|music"]']
+  sights: ['Sights', 'landmark', ['nwr["tourism"~"attraction|museum|gallery|viewpoint|artwork"]', 'nwr["historic"~"monument|memorial"]']],
+  food: ['Food', 'food', ['nwr["amenity"~"restaurant|fast_food"]']],
+  coffee: ['Coffee', 'coffee', ['nwr["amenity"="cafe"]']],
+  bars: ['Bars', 'bar', ['nwr["amenity"~"bar|pub"]']],
+  parks: ['Parks', 'tree', ['nwr["leisure"~"park|garden"]']],
+  shops: ['Shops', 'bag', ['nwr["shop"~"mall|department_store|books|gift|clothes|music"]']],
+  events: ['Events', 'ticket', null]
 };
+function renderExplore() {
+  const box = document.querySelector('[data-screen=explore]');
+  const o = nearOrigin();
+  box.replaceChildren(
+    el('div', {}, el('h2', { class: 'title' }, 'Explore'), el('p', { class: 'sub' }, o ? `Around ${o.label === 'you' ? 'you' : o.label}` : 'Around Midtown. Turn on location to explore where you are.')),
+    el('div', { class: 'chips' }, Object.entries(CATS).map(([k, [label, icon]]) => el('button', { type: 'button', class: 'chip', 'aria-pressed': String(k === exploreCat), onclick: () => { exploreCat = k; renderExplore(); findNearby(); } }, ic(icon), label))),
+    el('div', { id: 'exploreOut' }, el('p', { class: 'sub' }, 'Pick a category to see what is close by.')));
+}
 async function findNearby() {
-  const o = origin() || { ...NYC, label: 'Midtown' };
-  const cat = $('#nearCat').value;
-  const out = $('#nearList');
-  out.replaceChildren(el('div', { class: 'spin' }, `Looking around ${o.label}…`));
+  exploreRan = true;
+  if (exploreCat === 'events') return findEvents();
+  const out = $('#exploreOut'); if (!out) return;
+  const o = nearOrigin() || { ...NYC, label: 'Midtown' };
+  out.replaceChildren(el('div', { class: 'spin' }, 'Looking around…'));
   const R = 900;
-  const q = `[out:json][timeout:20];(${CATS[cat].map(s => `${s}["name"](around:${R},${o.lat},${o.lon});`).join('')});out center 80;`;
+  const q = `[out:json][timeout:20];(${CATS[exploreCat][2].map(s => `${s}["name"](around:${R},${o.lat},${o.lon});`).join('')});out center 80;`;
   try {
     const j = await getJSON(API.overpass, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
     const seen = new Set();
     const res = j.elements.map(e => {
-      const lat = e.lat ?? e.center?.lat, lon = e.lon ?? e.center?.lon, t = e.tags || {};
-      return { name: t.name, lat, lon, cat: (t.tourism || t.amenity || t.leisure || t.shop || t.historic || '').replace(/_/g, ' '), address: [t['addr:housenumber'], t['addr:street']].filter(Boolean).join(' '), web: t.website };
+      const t = e.tags || {};
+      return { name: t.name, lat: e.lat ?? e.center?.lat, lon: e.lon ?? e.center?.lon, cat: (t.tourism || t.amenity || t.leisure || t.shop || t.historic || '').replace(/_/g, ' '), address: [t['addr:housenumber'], t['addr:street']].filter(Boolean).join(' ') };
     }).filter(r => r.name && r.lat && !seen.has(r.name) && seen.add(r.name))
       .map(r => ({ ...r, d: haversine(o, r) })).sort((a, b) => a.d - b.d).slice(0, 40);
     layers.near.clearLayers();
-    if (!res.length) { out.replaceChildren(el('p', { class: 'hint' }, 'Nothing found close by. Try another kind of place.')); return; }
-    res.forEach(r => L.marker([r.lat, r.lon], { icon: L.divIcon({ className: '', html: '<div class="pin near"><b>•</b></div>', iconSize: [24, 24], iconAnchor: [12, 24] }) }).bindTooltip(escTxt(r.name)).addTo(layers.near));
-    out.replaceChildren(el('p', { class: 'hint' }, `${res.length} places within about ${fmtDist(R)} of ${o.label}.`),
-      ...res.map(r => {
-        const on = S.places.some(p => p.name === r.name && haversine(p, r) < 30);
-        return el('div', { class: 'res' },
-          el('div', { class: 't' }, r.name),
-          el('div', { class: 's' }, [r.cat, r.address, `${fmtDist(r.d)} · about ${fmtDur(r.d * 1.3 / 1.3 /* grid factor over walking speed (m/s) */)} walk`].filter(Boolean).join(' · ')),
-          el('div', { class: 'acts' },
-            el('button', { type: 'button', class: on ? '' : 'primary', disabled: on, onclick: e => { addPlace(r, null); e.currentTarget.disabled = true; e.currentTarget.textContent = 'On wishlist'; e.currentTarget.className = ''; } }, on ? 'On your list' : 'Add to wishlist'),
-            el('button', { type: 'button', onclick: () => map.setView([r.lat, r.lon], 17) }, 'Show')));
-      }));
-    map.fitBounds(res.map(r => [r.lat, r.lon]).concat([[o.lat, o.lon]]), { padding: [30, 30], maxZoom: 16 });
+    if (!res.length) { out.replaceChildren(el('p', { class: 'sub' }, 'Nothing found close by. Try another category.')); return; }
+    res.forEach(r => L.marker([r.lat, r.lon], { icon: L.divIcon({ className: '', html: '<div class="pin near"><b>•</b></div>', iconSize: [26, 26], iconAnchor: [13, 26] }) }).bindTooltip(escTxt(r.name)).addTo(layers.near));
+    out.replaceChildren(el('div', { class: 'list' }, res.map(r => {
+      const [i, g] = look(r.cat || exploreCat);
+      const on = S.places.some(p => p.name === r.name && haversine(p, r) < 40);
+      return el('div', { class: 'row' }, el('span', { class: 'tile', style: `--g:${g}` }, ic(i)),
+        el('button', { type: 'button', class: 'txt', style: 'border:0;background:none;text-align:left;padding:0', onclick: () => focus([r.lat, r.lon], 17) },
+          el('b', {}, r.name), el('span', {}, [r.cat, `${fmtDist(r.d)} · ${fmtDur(walkSecs(r.d))} walk`].filter(Boolean).join(' · '))),
+        el('button', { type: 'button', class: 'add' + (on ? ' on' : ''), 'aria-label': 'Add', onclick: e => { if (on) return; const b = e.currentTarget; chooseDay(r, () => { b.classList.add('on'); b.replaceChildren(ic('check')); }); } }, ic(on ? 'check' : 'plus')));
+    })));
+    fit(res.map(r => [r.lat, r.lon]).concat([[o.lat, o.lon]]), 16);
   } catch (e) {
-    out.replaceChildren(el('p', { class: 'err' }, 'The places service is busy. Wait a few seconds and try again.'));
+    out.replaceChildren(el('p', { class: 'err' }, 'The places service is busy. Wait a few seconds and tap the category again.'));
   }
 }
-$('#nearBtn').addEventListener('click', findNearby);
-
-/* ---------- events (Ticketmaster) ---------- */
 async function findEvents() {
-  const out = $('#evList');
+  const out = $('#exploreOut'); if (!out) return;
+  layers.near.clearLayers();
   const key = S.settings.tmKey;
   if (!key) {
-    out.replaceChildren(el('div', { class: 'empty' }, el('h3', {}, 'Add a free events key'),
-      el('p', { class: 'hint' }, 'Events come from Ticketmaster. Get a free API key at developer.ticketmaster.com (takes a minute), then paste it in the Trip tab.'),
-      el('div', { class: 'row wrap' },
-        el('button', { type: 'button', class: 'primary', onclick: () => { switchTab('trip'); $('#fTmKey').focus(); } }, 'Add key'),
-        el('a', { href: 'https://developer.ticketmaster.com/', target: '_blank', rel: 'noopener', class: 'filebtn' }, 'Get a key'))));
+    out.replaceChildren(el('div', { class: 'empty' }, el('div', { class: 'big' }, ic('ticket')), el('h3', {}, 'Concerts, shows and games'),
+      el('p', { class: 'sub' }, 'Events come from Ticketmaster. Get a free key at developer.ticketmaster.com (takes a minute), then paste it in the Trip tab.'),
+      el('div', { class: 'two', style: 'width:100%' }, el('button', { type: 'button', class: 'btn primary', onclick: () => go('me', { snap: 'full' }) }, 'Add key'),
+        el('a', { class: 'btn', href: 'https://developer.ticketmaster.com/', target: '_blank', rel: 'noopener' }, 'Get a key'))));
     return;
   }
-  const o = origin() || { ...NYC, label: 'Midtown' };
-  const days = +$('#evWhen').value;
-  const start = new Date(); const end = new Date(Date.now() + days * 86400e3);
+  const o = nearOrigin() || { ...NYC, label: 'Midtown' };
   const iso = d => d.toISOString().replace(/\.\d{3}Z$/, 'Z');
-  const u = new URLSearchParams({ apikey: key, latlong: `${o.lat},${o.lon}`, radius: '3', unit: 'miles', size: '30', sort: 'date,asc', startDateTime: iso(start), endDateTime: iso(end) });
-  out.replaceChildren(el('div', { class: 'spin' }, `Finding events near ${o.label}…`));
+  const u = new URLSearchParams({ apikey: key, latlong: `${o.lat},${o.lon}`, radius: '3', unit: 'miles', size: '30', sort: 'date,asc', startDateTime: iso(new Date()), endDateTime: iso(new Date(Date.now() + 7 * 864e5)) });
+  out.replaceChildren(el('div', { class: 'spin' }, 'Finding events this week…'));
   try {
     const j = await getJSON(`${API.tm}?${u}`);
     const evs = (j._embedded && j._embedded.events) || [];
-    if (!evs.length) { out.replaceChildren(el('p', { class: 'hint' }, 'No ticketed events found nearby for those dates.')); return; }
-    out.replaceChildren(...evs.map(ev => {
+    if (!evs.length) { out.replaceChildren(el('p', { class: 'sub' }, 'No ticketed events nearby this week.')); return; }
+    out.replaceChildren(el('div', { class: 'list' }, evs.map(ev => {
       const v = ev._embedded?.venues?.[0] || {};
       const loc = v.location ? { lat: +v.location.latitude, lon: +v.location.longitude } : null;
       const img = (ev.images || []).find(i => i.ratio === '1_1') || (ev.images || [])[0];
       const when = ev.dates?.start?.dateTime ? new Date(ev.dates.start.dateTime).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : (ev.dates?.start?.localDate || '');
-      const safeUrl = /^https:\/\//.test(ev.url || '') ? ev.url : null;
-      return el('div', { class: 'item ev' },
-        img && /^https:\/\//.test(img.url) ? el('img', { class: 'evimg', src: img.url, alt: '' }) : el('span', { class: 'badge' }, '♪'),
-        el('div', {}, el('div', { class: 't' }, ev.name), el('div', { class: 's' }, [when, v.name, loc ? fmtDist(haversine(o, loc)) : ''].filter(Boolean).join(' · ')),
-          el('div', { class: 'row wrap' },
-            safeUrl ? el('a', { href: safeUrl, target: '_blank', rel: 'noopener' }, 'Tickets') : null,
-            loc ? el('a', { href: '#', onclick: e => { e.preventDefault(); addPlace({ name: ev.name, address: v.name || '', lat: loc.lat, lon: loc.lon, cat: 'event' }, ev.dates?.start?.localDate && tripDays().includes(ev.dates.start.localDate) ? ev.dates.start.localDate : null); } }, 'Add to plan') : null)));
-    }));
-  } catch (e) {
-    out.replaceChildren(el('p', { class: 'err' }, 'Could not load events. Check that your Ticketmaster key is right.'));
+      const url = /^https:\/\//.test(ev.url || '') ? ev.url : null;
+      const tile = el('span', { class: 'tile', style: `--g:${look('event')[1]}` }, ic('ticket'));
+      if (img && /^https:\/\//.test(img.url)) tile.replaceChildren(el('img', { src: img.url, alt: '', loading: 'lazy' }));
+      return el('div', { class: 'row' }, tile,
+        el(url ? 'a' : 'div', { class: 'txt', href: url, target: url ? '_blank' : null, rel: url ? 'noopener' : null, style: 'color:inherit;text-decoration:none' }, el('b', {}, ev.name), el('span', {}, [when, v.name].filter(Boolean).join(' · '))),
+        loc ? el('button', { type: 'button', class: 'add', 'aria-label': 'Add to plan', onclick: e => {
+          const day = ev.dates?.start?.localDate; const b = e.currentTarget;
+          addPlace({ name: ev.name, address: v.name || '', lat: loc.lat, lon: loc.lon, cat: 'event' }, tripDays().includes(day) ? day : null);
+          b.classList.add('on'); b.replaceChildren(ic('check'));
+        } }, ic('plus')) : null);
+    })));
+  } catch (e) { out.replaceChildren(el('p', { class: 'err' }, 'Could not load events. Check that your Ticketmaster key is right.')); }
+}
+
+/* ---------- TRIP / settings ---------- */
+function renderMe() {
+  const box = document.querySelector('[data-screen=me]');
+  const f = (label, input) => el('label', { class: 'field' }, label, input);
+  const name = el('input', { type: 'text', value: S.trip.name || '', placeholder: 'e.g. NYC with Sam' });
+  const start = el('input', { type: 'date', value: S.trip.start || '' });
+  const end = el('input', { type: 'date', value: S.trip.end || '' });
+  const hn = el('input', { type: 'text', value: S.hotel?.name || '', placeholder: 'e.g. The Pod Times Square' });
+  const ha = el('input', { type: 'text', value: S.hotel?.address || '', placeholder: 'Street address' });
+  const hs = el('p', { class: 'sub' }, S.hotel ? 'Your hotel is on the map. Every day starts and ends here.' : 'Every day starts and ends at your hotel.');
+  // hotel name autocompletes from hotels in New York
+  let picked = null, ht;
+  const sug = el('div', { class: 'list sugg', hidden: true });
+  hn.addEventListener('input', () => {
+    picked = null; clearTimeout(ht);
+    const q = hn.value.trim();
+    if (q.length < 2) { sug.hidden = true; return; }
+    ht = setTimeout(async () => {
+      try {
+        const res = (await suggest(q, { osm_tag: 'tourism' })).slice(0, 5);
+        sug.replaceChildren(...res.map(r => el('button', { type: 'button', class: 'row', onclick: () => { picked = r; hn.value = r.name; ha.value = r.address; sug.hidden = true; } },
+          el('span', { class: 'tile', style: `--g:${look('hotel')[1]}` }, ic('bed')), el('span', { class: 'txt' }, el('b', {}, r.name), el('span', {}, r.address)))));
+        sug.hidden = !res.length;
+      } catch (e) { sug.hidden = true; }
+    }, 280);
+  });
+  const tripForm = el('form', { class: 'card form', onsubmit: async e => {
+    e.preventDefault();
+    S.trip.name = name.value.trim();
+    S.trip.start = start.value;
+    S.trip.end = end.value && end.value >= start.value ? end.value : start.value;
+    const n = hn.value.trim(), a = ha.value.trim();
+    if (picked && picked.name === n) { S.hotel = { name: n, address: a || picked.address, lat: picked.lat, lon: picked.lon }; hs.textContent = 'Hotel saved. Every day starts and ends here.'; }
+    else if (n || a) {
+      if (!S.hotel || S.hotel.address !== a || S.hotel.name !== n) {
+        hs.textContent = 'Finding your hotel on the map…';
+        try {
+          let r = a ? await searchPlaces(a + (/new york|ny\b|brooklyn|queens/i.test(a) ? '' : ', New York')) : [];
+          if (!r.length && n) r = await searchPlaces(n + ' New York');
+          if (!r.length) hs.textContent = 'Could not find that address. Try the full street address.';
+          else { S.hotel = { name: n || r[0].name, address: a || r[0].address, lat: r[0].lat, lon: r[0].lon }; hs.textContent = `Found: ${r[0].address || r[0].name}`; }
+        } catch (err) { hs.textContent = 'Address search is not reachable right now. Try again in a moment.'; }
+      }
+    } else S.hotel = null;
+    save(); drawPlaces(); toast('Trip saved'); fitAll();
+  } },
+    el('h3', { class: 'sec' }, 'Trip'), f('Trip name', name), el('div', { class: 'two' }, f('Arrive', start), f('Leave', end)),
+    el('h3', { class: 'sec' }, 'Hotel'), f('Hotel name', hn), sug, f('Address', ha), hs,
+    el('button', { type: 'submit', class: 'btn primary block' }, 'Save trip'));
+
+  const myName = el('input', { type: 'text', value: S.settings.myName || '', placeholder: 'So friends know it is you' });
+  const shareOut = el('div', {});
+  const share = el('div', { class: 'card form' }, el('h3', { class: 'sec' }, 'Share my location'),
+    el('p', { class: 'sub' }, 'Send friends a link that drops your pin on their map. Share again when you move.'),
+    f('Your name', myName), el('button', { type: 'button', class: 'btn primary block', onclick: () => shareLocation(myName.value.trim(), shareOut) }, ic('share'), 'Share my location'), shareOut,
+    S.friends.length ? friendList() : null);
+
+  const alertsOn = el('input', { type: 'checkbox', checked: S.settings.alerts, onchange: e => { S.settings.alerts = e.target.checked; save(); } });
+  const seg = el('div', { class: 'seg' }, [[150, '2 blocks'], [300, '4 blocks'], [500, '6 blocks'], [800, '10 blocks']].map(([m, l]) =>
+    el('button', { type: 'button', 'aria-pressed': String(S.settings.radius === m), onclick: () => { S.settings.radius = m; save(); renderMe(); } }, l)));
+  const alerts = el('div', { class: 'card form' }, el('h3', { class: 'sec' }, 'Nearby alerts'),
+    el('label', { class: 'switch' }, 'Tell me when I am near a saved place', alertsOn),
+    el('div', { class: 'field' }, 'Alert distance', seg),
+    el('button', { type: 'button', class: 'btn', onclick: askNotify }, ic('bell'), 'Allow phone notifications'),
+    el('p', { class: 'sub' }, 'Alerts work while the app is open. Add it to your home screen and keep it open while you walk.'));
+
+  const key = el('input', { type: 'text', value: S.settings.tmKey || '', placeholder: 'Paste your free key', autocomplete: 'off' });
+  const events = el('div', { class: 'card form' }, el('h3', { class: 'sec' }, 'Events'),
+    f('Ticketmaster API key', key), el('p', { class: 'sub' }, 'Free at developer.ticketmaster.com. It stays on this phone.'),
+    el('button', { type: 'button', class: 'btn', onclick: () => { S.settings.tmKey = key.value.trim(); save(); toast(S.settings.tmKey ? 'Events key saved' : 'Events key removed'); } }, 'Save key'));
+
+  const importIn = el('input', { type: 'file', accept: 'application/json', onchange: importBackup });
+  const reset = el('button', { type: 'button', class: 'btn danger', onclick: e => {
+    const b = e.currentTarget;
+    if (!b.dataset.armed) { b.dataset.armed = '1'; b.textContent = 'Tap again to clear'; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = 'Clear all'; } }, 3000); return; }
+    S = blank(); save(); go('today'); drawPlaces(); toast('Cleared');
+  } }, 'Clear all');
+  const data = el('div', { class: 'card form' }, el('h3', { class: 'sec' }, 'Your data'),
+    el('p', { class: 'sub' }, 'Everything is saved on this device only.'),
+    el('div', { class: 'two' }, el('button', { type: 'button', class: 'btn', onclick: exportBackup }, ic('download'), 'Export'),
+      el('label', { class: 'btn filebtn' }, ic('upload'), 'Import', importIn)),
+    el('div', { class: 'two' }, el('button', { type: 'button', class: 'btn', onclick: loadSample }, ic('sparkle'), 'Sample trip'), reset));
+
+  box.replaceChildren(el('h2', { class: 'title' }, 'Your trip'), tripForm, share, alerts, events, data);
+}
+function friendList() {
+  return el('div', { class: 'list' }, S.friends.slice().reverse().map(fr => el('div', { class: 'row' },
+    el('span', { class: 'tile', style: '--g:linear-gradient(135deg,#ff5fa2,#e0218a)' }, (fr.name || '?')[0].toUpperCase()),
+    el('button', { type: 'button', class: 'txt', style: 'border:0;background:none;text-align:left;padding:0', onclick: () => focus([fr.lat, fr.lon], 16) }, el('b', {}, fr.name), el('span', {}, `Shared ${ago(fr.t)}`)),
+    el('button', { type: 'button', class: 'add', 'aria-label': 'Remove', onclick: () => { S.friends = S.friends.filter(x => x !== fr); save(); rerender(); drawFriends(); } }, ic('x')))));
+}
+
+/* ---------- location + alerts ---------- */
+function startLocation() {
+  if (!('geolocation' in navigator)) { toast('This browser cannot share location'); return; }
+  $('#locBtn').classList.add('busy');
+  watchId = navigator.geolocation.watchPosition(onPos, err => {
+    // Only a refusal ends tracking; timeouts and weak GPS between tall buildings just wait for the next fix.
+    if (err.code === 1) { toast('Location is blocked. Allow it in your browser settings.'); stopLocation(); }
+    else if (!me) toast('Still looking for GPS…');
+  }, { enableHighAccuracy: true, maximumAge: 15000 });
+}
+function stopLocation() {
+  if (watchId != null) navigator.geolocation.clearWatch(watchId);
+  watchId = null; me = null; firstFix = true;
+  if (meMarker) { meMarker.remove(); meCircle.remove(); meMarker = meCircle = null; }
+  $('#locBtn').classList.remove('busy'); $('#locBtn').setAttribute('aria-pressed', 'false');
+  rerender();
+}
+let firstFix = true;
+function onPos(pos) {
+  const prev = me;
+  me = { lat: pos.coords.latitude, lon: pos.coords.longitude, acc: pos.coords.accuracy, t: Date.now() };
+  $('#locBtn').classList.remove('busy'); $('#locBtn').setAttribute('aria-pressed', 'true');
+  const ll = [me.lat, me.lon];
+  if (!meMarker) {
+    meMarker = L.marker(ll, { icon: L.divIcon({ className: '', html: '<div class="me"></div>', iconSize: [20, 20], iconAnchor: [10, 10] }), zIndexOffset: 1000 }).bindTooltip('You').addTo(map);
+    meCircle = L.circle(ll, { radius: me.acc, color: '#1e7bff', weight: 1, fillOpacity: .08 }).addTo(map);
+  } else { meMarker.setLatLng(ll); meCircle.setLatLng(ll).setRadius(me.acc); }
+  if (firstFix) { focus(ll, 15); firstFix = false; }
+  checkProximity();
+  if (!prev || haversine(prev, me) > 40) { routeCache.clear(); rerender(); } // refresh distances only after a real move
+}
+$('#locBtn').addEventListener('click', () => {
+  if (watchId == null) return startLocation();
+  if (me) { focus([me.lat, me.lon], Math.max(map.getZoom(), 15)); if (map.getCenter && Date.now() - (me.tap || 0) < 1500) stopLocation(); me.tap = Date.now(); }
+});
+function checkProximity() {
+  if (!me || !S.settings.alerts) return;
+  const now = Date.now();
+  const hits = realPlaces().filter(p => !p.done).map(p => ({ p, d: haversine(me, p) }))
+    .filter(x => x.d <= S.settings.radius && (!S.alerted[x.p.id] || now - S.alerted[x.p.id] > ALERT_COOLDOWN)).sort((a, b) => a.d - b.d);
+  if (!hits.length) return;
+  const { p, d } = hits[0];
+  S.alerted[p.id] = now; save();
+  const kind = p.day ? `On your plan for ${dt(p.day).toLocaleDateString(undefined, { weekday: 'long' })}` : 'On your wishlist';
+  const b = $('#alertBanner');
+  b.replaceChildren(photoEl(p), el('div', { class: 'bt' }, el('b', { text: `${p.name} is ${fmtDist(d)} away` }), el('span', {}, `${kind} · ${fmtDur(walkSecs(d))} walk`)),
+    el('button', { type: 'button', class: 'btn primary', onclick: () => { b.hidden = true; openDetail(p.id); } }, 'Go'),
+    el('button', { type: 'button', class: 'btn', 'aria-label': 'Dismiss', onclick: () => (b.hidden = true) }, ic('x')));
+  b.hidden = false;
+  if ('vibrate' in navigator) navigator.vibrate([120, 60, 120]);
+  if ('Notification' in window && Notification.permission === 'granted') {
+    const opts = { body: `${fmtDist(d)} away. ${kind}.`, tag: p.id, icon: 'icon.svg' };
+    navigator.serviceWorker?.ready.then(r => r.showNotification(`${p.name} is nearby`, opts)).catch(() => { try { new Notification(`${p.name} is nearby`, opts); } catch (e) {} });
   }
 }
-$('#evBtn').addEventListener('click', findEvents);
+async function askNotify() {
+  if (!('Notification' in window)) { toast('Notifications are not supported here. In-app alerts still work.'); return; }
+  const r = await Notification.requestPermission();
+  toast(r === 'granted' ? 'Notifications are on' : 'Notifications are off. In-app alerts still work.');
+}
 
 /* ---------- share location ---------- */
+function shareLocation(name, out) {
+  S.settings.myName = name; save();
+  const go2 = pos => {
+    const payload = { n: name || 'A friend', lat: +pos.lat.toFixed(5), lon: +pos.lon.toFixed(5), t: Date.now() };
+    const url = `${location.origin}${location.pathname}#friend=${encodeURIComponent(JSON.stringify(payload))}`;
+    out.replaceChildren(el('input', { class: 'sharelink', type: 'text', value: url, readonly: true, 'aria-label': 'Share link', onclick: e => e.target.select() }));
+    if (navigator.share) navigator.share({ title: 'My location', text: `${payload.n} is here:`, url }).catch(() => {});
+    else if (navigator.clipboard) navigator.clipboard.writeText(url).then(() => toast('Link copied. Paste it to your friends.'), () => {});
+  };
+  if (me) return go2(me);
+  out.replaceChildren(el('p', { class: 'sub' }, 'Getting your location…'));
+  if (!navigator.geolocation) { out.replaceChildren(el('p', { class: 'err' }, 'This browser cannot share location.')); return; }
+  navigator.geolocation.getCurrentPosition(p => go2({ lat: p.coords.latitude, lon: p.coords.longitude }),
+    () => out.replaceChildren(el('p', { class: 'err' }, 'Location is blocked. Allow it in your browser settings, then try again.')), { enableHighAccuracy: true, timeout: 15000 });
+}
 function readFriendFromHash() {
-  const m = location.hash.match(/^#friend=(.+)$/);
-  if (!m) return;
+  const m = location.hash.match(/^#friend=(.+)$/); if (!m) return;
   try {
     const f = JSON.parse(decodeURIComponent(m[1]));
     if (typeof f.lat !== 'number' || typeof f.lon !== 'number' || Math.abs(f.lat) > 90 || Math.abs(f.lon) > 180) throw 0;
-    const friend = { name: String(f.n || 'A friend').slice(0, 40), lat: f.lat, lon: f.lon, t: Number(f.t) || Date.now() };
-    S.friends = S.friends.filter(x => x.name !== friend.name).concat(friend).slice(-10);
-    save();
+    const fr = { name: String(f.n || 'A friend').slice(0, 40), lat: f.lat, lon: f.lon, t: Number(f.t) || Date.now() };
+    S.friends = S.friends.filter(x => x.name !== fr.name).concat(fr).slice(-10); save();
     history.replaceState(null, '', location.pathname + location.search);
-    map.setView([friend.lat, friend.lon], 16);
-    const b = $('#friendBanner');
-    b.replaceChildren(
-      el('div', { class: 'bt' }, el('b', { text: `${friend.name} shared their location` }), `${ago(friend.t)}. Their pin is on your map.`),
-      el('a', { class: 'filebtn', href: gmapsLink(friend, 'walking'), target: '_blank', rel: 'noopener' }, 'Directions'),
-      el('button', { type: 'button', onclick: () => (b.hidden = true) }, 'OK'));
+    drawFriends(); setSnap('low'); focus([fr.lat, fr.lon], 16);
+    const b = $('#alertBanner');
+    b.replaceChildren(el('div', { class: 'photo', style: '--g:linear-gradient(135deg,#ff5fa2,#e0218a);width:54px;height:54px;border-radius:14px;flex:none;font-weight:800;font-size:22px' }, fr.name[0].toUpperCase()),
+      el('div', { class: 'bt' }, el('b', { text: `${fr.name} shared their location` }), el('span', {}, `${ago(fr.t)} · pin is on your map`)),
+      el('a', { class: 'btn primary', href: mapsLink(fr, 'walking'), target: '_blank', rel: 'noopener' }, 'Go'),
+      el('button', { type: 'button', class: 'btn', 'aria-label': 'Dismiss', onclick: () => (b.hidden = true) }, ic('x')));
     b.hidden = false;
+    rerender();
   } catch (e) { toast('That location link looks broken'); }
 }
-function shareLocation() {
-  const status = $('#shareStatus');
-  const name = $('#fMyName').value.trim();
-  S.settings.myName = name; save();
-  const go = pos => {
-    const payload = { n: name || 'A friend', lat: +pos.lat.toFixed(5), lon: +pos.lon.toFixed(5), t: Date.now() };
-    const url = `${location.origin}${location.pathname}#friend=${encodeURIComponent(JSON.stringify(payload))}`;
-    const text = `${payload.n} is here. Open to see the spot on the map:`;
-    status.replaceChildren(el('span', {}, 'Link ready: '), el('input', { type: 'text', value: url, readonly: true, 'aria-label': 'Share link', onclick: e => e.target.select() }));
-    if (navigator.share) {
-      navigator.share({ title: 'My location', text, url }).catch(() => {});
-    } else if (navigator.clipboard) {
-      navigator.clipboard.writeText(url).then(() => toast('Link copied. Paste it to your friends.'), () => {});
-    }
-  };
-  if (me) return go(me);
-  status.textContent = 'Getting your location…';
-  if (!navigator.geolocation) { status.textContent = 'This browser cannot share location.'; return; }
-  navigator.geolocation.getCurrentPosition(p => go({ lat: p.coords.latitude, lon: p.coords.longitude }),
-    () => { status.textContent = 'Location is blocked. Allow it in your browser settings, then try again.'; },
-    { enableHighAccuracy: true, timeout: 15000 });
-}
-function renderFriends() {
-  const box = $('#friendsList');
-  if (!S.friends.length) { box.replaceChildren(); return; }
-  box.replaceChildren(el('p', { class: 'hint' }, 'Friends who shared with you:'),
-    ...S.friends.slice().reverse().map(f => el('div', { class: 'item', role: 'button', tabindex: '0', onclick: () => map.setView([f.lat, f.lon], 16) },
-      el('span', { class: 'badge', style: 'background:#fde3f1;color:#e0218a' }, (f.name || '?')[0].toUpperCase()),
-      el('div', {}, el('div', { class: 't' }, f.name), el('div', { class: 's' }, `Shared ${ago(f.t)}`)),
-      el('button', { type: 'button', onclick: e => { e.stopPropagation(); S.friends = S.friends.filter(x => x !== f); save(); renderAll(); } }, 'Remove'))));
-}
-$('#shareBtn').addEventListener('click', shareLocation);
 
-/* ---------- trip form ---------- */
-function fillForm() {
-  $('#fTripName').value = S.trip.name || '';
-  $('#fStart').value = S.trip.start || '';
-  $('#fEnd').value = S.trip.end || '';
-  $('#fHotelName').value = S.hotel?.name || '';
-  $('#fHotelAddr').value = S.hotel?.address || '';
-  $('#fAlerts').checked = !!S.settings.alerts;
-  $('#fRadius').value = String(S.settings.radius);
-  $('#fTmKey').value = S.settings.tmKey || '';
-  $('#fMyName').value = S.settings.myName || '';
-  $('#hotelStatus').textContent = S.hotel ? 'Hotel is on the map.' : '';
-}
-$('#tripForm').addEventListener('submit', async e => {
-  e.preventDefault();
-  S.trip.name = $('#fTripName').value.trim() || 'My New York trip';
-  S.trip.start = $('#fStart').value;
-  S.trip.end = $('#fEnd').value && $('#fEnd').value >= S.trip.start ? $('#fEnd').value : S.trip.start;
-  const hn = $('#fHotelName').value.trim(), ha = $('#fHotelAddr').value.trim();
-  const st = $('#hotelStatus');
-  if (hn || ha) {
-    const changed = !S.hotel || S.hotel.address !== ha || S.hotel.name !== hn;
-    if (changed) {
-      st.textContent = 'Finding your hotel on the map…';
-      try {
-        let r = ha ? await searchPlaces(ha) : [];
-        if (!r.length && hn) r = await searchPlaces(hn + ' New York');
-        if (!r.length) { st.textContent = 'Could not find that address. Try the full street address.'; }
-        else { S.hotel = { name: hn || r[0].name, address: ha || r[0].address, lat: r[0].lat, lon: r[0].lon }; st.textContent = `Found it: ${r[0].address || r[0].name}`; map.setView([S.hotel.lat, S.hotel.lon], 15); }
-      } catch (err) { st.textContent = 'Address search is not reachable right now. Try again in a moment.'; }
-    }
-  } else S.hotel = null;
-  save(); renderAll(); toast('Trip saved');
-});
-$('#fAlerts').addEventListener('change', e => { S.settings.alerts = e.target.checked; save(); });
-$('#fRadius').addEventListener('change', e => { S.settings.radius = +e.target.value; save(); });
-$('#saveKeyBtn').addEventListener('click', () => { S.settings.tmKey = $('#fTmKey').value.trim(); save(); toast(S.settings.tmKey ? 'Events key saved' : 'Events key removed'); });
-$('#notifBtn').addEventListener('click', async () => {
-  if (!('Notification' in window)) { toast('This browser does not support notifications. In-app alerts still work.'); return; }
-  const r = await Notification.requestPermission();
-  toast(r === 'granted' ? 'Notifications are on' : 'Notifications are off. In-app alerts still work.');
-});
-$('#locBtn').addEventListener('click', () => (watchId == null ? startLocation() : stopLocation()));
-
-/* ---------- backup ---------- */
-$('#exportBtn').addEventListener('click', () => {
-  const blob = new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' });
-  const a = el('a', { href: URL.createObjectURL(blob), download: 'new-york-trip.json' });
+/* ---------- backup + sample ---------- */
+function exportBackup() {
+  const a = el('a', { href: URL.createObjectURL(new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' })), download: 'new-york-trip.json' });
   document.body.append(a); a.click(); a.remove();
-});
-$('#importFile').addEventListener('change', async e => {
+}
+async function importBackup(e) {
   const f = e.target.files[0]; if (!f) return;
-  try {
-    const j = JSON.parse(await f.text());
-    if (!Array.isArray(j.places)) throw 0;
-    S = Object.assign(blank(), j); save(); fillForm(); renderAll(); fitAll(); toast('Backup loaded');
-  } catch (err) { toast('That file is not a trip backup'); }
+  try { const j = JSON.parse(await f.text()); if (!Array.isArray(j.places)) throw 0; S = Object.assign(blank(), j); save(); go('today'); fitAll(); toast('Backup loaded'); }
+  catch (err) { toast('That file is not a trip backup'); }
   e.target.value = '';
-});
-$('#resetBtn').addEventListener('click', e => {
-  const b = e.currentTarget;
-  if (!b.dataset.armed) { b.dataset.armed = '1'; b.textContent = 'Tap again to clear'; setTimeout(() => { delete b.dataset.armed; b.textContent = 'Clear everything'; }, 3000); return; }
-  S = blank(); save(); fillForm(); renderAll(); toast('Cleared');
-});
-
-/* ---------- sample trip ---------- */
+}
 function loadSample() {
   const t = new Date(); t.setDate(t.getDate() + 10);
   const d = n => { const x = new Date(t); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); };
   S.trip = { name: 'New York, sample trip', start: d(0), end: d(3) };
-  S.hotel = { name: 'Sample hotel, Midtown', address: 'W 44th St, Midtown, New York', lat: 40.7577, lon: -73.9857 };
-  const P = (name, address, lat, lon, day, cat, notes = '') => ({ id: uid(), name, address, lat, lon, cat, notes, day, done: false, added: Date.now() });
+  S.hotel = { name: 'Sample hotel, Midtown', address: 'W 44th St, Midtown', lat: 40.7577, lon: -73.9857 };
+  const mk = (name, address, lat, lon, day, cat, time = '', notes = '') => ({ id: uid(), name, address, lat, lon, cat, notes, time, day, done: false, added: Date.now() });
   S.places = [
-    P('Empire State Building', '20 W 34th St, Midtown', 40.7484, -73.9857, d(0), 'attraction', 'Go at sunset'),
-    P('Bryant Park', '6th Ave & W 42nd St', 40.7536, -73.9832, d(0), 'park', 'Winter Village ice rink'),
-    P('Grand Central Terminal', '89 E 42nd St', 40.7527, -73.9772, d(0), 'attraction'),
-    P('The Metropolitan Museum of Art', '1000 5th Ave, Upper East Side', 40.7794, -73.9632, d(1), 'museum', 'Book tickets online'),
-    P('Bethesda Terrace', 'Central Park', 40.7740, -73.9708, d(1), 'attraction'),
-    P('High Line', 'Gansevoort St to W 34th St', 40.7480, -74.0048, d(2), 'park'),
-    P('Chelsea Market', '75 9th Ave, Chelsea', 40.7424, -74.0061, d(2), 'food'),
-    P('Brooklyn Bridge', 'Walk from Manhattan side', 40.7061, -73.9969, d(3), 'attraction'),
-    P('Top of the Rock', '30 Rockefeller Plaza', 40.7593, -73.9794, null, 'viewpoint'),
-    P('MoMA', '11 W 53rd St, Midtown', 40.7614, -73.9776, null, 'museum'),
-    P("Joe's Pizza", '7 Carmine St, Greenwich Village', 40.7306, -74.0021, null, 'food', 'Classic slice'),
-    P('DUMBO', 'Washington St & Water St, Brooklyn', 40.7033, -73.9881, null, 'viewpoint', 'Photo spot with the Manhattan Bridge'),
-    P('Washington Square Park', 'Greenwich Village', 40.7308, -73.9973, null, 'park')
+    mk('Empire State Building', '20 W 34th St', 40.7484, -73.9857, d(0), 'attraction', '10:00', 'Book the 86th floor online'),
+    mk('Bryant Park', '6th Ave & W 42nd St', 40.7536, -73.9832, d(0), 'park', '12:30', 'Winter Village ice rink'),
+    mk('Grand Central Terminal', '89 E 42nd St', 40.7527, -73.9772, d(0), 'attraction', '14:00'),
+    mk('The Metropolitan Museum of Art', '1000 5th Ave', 40.7794, -73.9632, d(1), 'museum', '10:00', 'Book tickets online'),
+    mk('Bethesda Terrace', 'Central Park', 40.774, -73.9708, d(1), 'attraction', '14:00'),
+    mk('High Line', 'Gansevoort St to W 34th St', 40.748, -74.0048, d(2), 'park', '11:00'),
+    mk('Chelsea Market', '75 9th Ave', 40.7424, -74.0061, d(2), 'food', '13:00'),
+    mk('Brooklyn Bridge', 'Walk from the Manhattan side', 40.7061, -73.9969, d(3), 'attraction', '09:30'),
+    mk('Top of the Rock', '30 Rockefeller Plaza', 40.7593, -73.9794, null, 'viewpoint'),
+    mk('Museum of Modern Art', '11 W 53rd St', 40.7614, -73.9776, null, 'museum'),
+    mk("Joe's Pizza", '7 Carmine St', 40.7306, -74.0021, null, 'food', '', 'Classic slice'),
+    mk('DUMBO', 'Washington St, Brooklyn', 40.7033, -73.9881, null, 'viewpoint', '', 'Photo spot under the Manhattan Bridge'),
+    mk('Washington Square Park', 'Greenwich Village', 40.7308, -73.9973, null, 'park')
   ];
   S.alerted = {};
-  save(); fillForm(); renderAll(); fitAll(); toast('Sample trip loaded. Replace it with your own in the Trip tab.');
+  save(); go('today'); fitAll(); toast('Sample trip loaded');
 }
-$('#sampleBtn').addEventListener('click', loadSample);
 
 /* ---------- boot ---------- */
-wireSearch('#searchForm', '#searchInput', '#searchResults', undefined);
-wireSearch('#searchForm2', '#searchInput2', '#searchResults2', null);
-fillForm();
-renderAll();
+setSnap(DESKTOP() ? 'mid' : 'mid', false);
+go('today');
+drawFriends();
 fitAll();
 readFriendFromHash();
-window.addEventListener('hashchange', readFriendFromHash);
-setInterval(() => { renderFriends(); }, 60000);
+addEventListener('hashchange', readFriendFromHash);
+setInterval(() => { if (tab === 'today') rerender(); }, 60000);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
