@@ -66,7 +66,7 @@ The first account to sign in becomes the admin. Admins see who has an account an
 ## Trip groups, live view and usage numbers
 Run `supabase/groups-and-usage.sql` in the Supabase SQL editor (after `schema.sql`) to switch these on:
 - **Trip groups**: create a group, share its code, and members who turn on sharing see each other live on the map. Positions are only readable by people in the same group and are erased when sharing is switched off.
-- **Live view**: the walking button on the map follows you, keeps the screen on, and points to your next stop.
+- **Live view**: the Map tab opens the full map, follows you, keeps the screen on, and points to your next stop.
 - **Google usage** in the admin panel: requests counted by the app this month against Google's free monthly allowances.
 
 ## Bookings

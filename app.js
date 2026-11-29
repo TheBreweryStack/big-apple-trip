@@ -26,6 +26,7 @@ const P = {
   home: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',
   calendar: 'M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM4 10h16M8 2v4M16 2v4',
   heart: 'M12 20s-7.5-4.4-7.5-10.2A4.3 4.3 0 0 1 12 7a4.3 4.3 0 0 1 7.5 2.8C19.5 15.6 12 20 12 20z',
+  map: 'M9 4 3 6.5v13.5l6-2.5 6 2.5 6-2.5V4l-6 2.5zM9 4v13.5M15 6.5V20',
   compass: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM15.5 8.5l-2 5-5 2 2-5z',
   user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
   search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',
@@ -398,6 +399,14 @@ function show(screen) {
   body.scrollTop = 0;
 }
 function go(t, opts = {}) {
+  if (t === 'map') { // the Map tab: full map that follows you, like a maps app
+    tab = 'map'; selectedId = null; layers.route.clearLayers(); layers.near.clearLayers();
+    document.querySelectorAll('.tabbar button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+    if (!live) setLive(true);
+    drawPlaces();
+    return;
+  }
+  if (live) setLive(false);
   if (t !== 'detail' && t !== 'search' && t !== 'admin') { tab = t; selectedId = null; layers.route.clearLayers(); }
   document.querySelectorAll('.tabbar button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   if (t !== 'explore') layers.near.clearLayers();
@@ -408,6 +417,7 @@ function go(t, opts = {}) {
   drawPlaces();
 }
 document.querySelectorAll('.tabbar button').forEach(b => b.addEventListener('click', () => {
+  if (b.dataset.tab === 'map' && live) { following = true; if (me) map.setView([me.lat, me.lon], Math.max(map.getZoom(), 17)); else fitAll(); drawLive(); return; }
   if (b.dataset.tab === tab && !selectedId) { setSnap(snap === 'full' ? 'mid' : 'full'); return; }
   go(b.dataset.tab);
   if (b.dataset.tab === 'explore' && !exploreRan) findNearby();
@@ -1556,29 +1566,26 @@ function drawLive() {
   const d = t && me ? haversine(me, t.p) : 0;
   bar.replaceChildren(...[
     el('div', { class: 'bt' },
-      el('b', { text: !me ? 'Finding your location…' : t ? t.p.name : 'Walking' }),
-      el('span', {}, !me ? 'Keep the app open' : [t ? `${t.why} · ${fmtDist(d * GRID)} · ${fmtDur(walkSecs(d))} walk` : 'Nothing left on your list nearby', fr.length ? `${fr.length} friend${fr.length > 1 ? 's' : ''} live` : ''].filter(Boolean).join(' · '))),
+      el('b', { text: !me ? (watchId == null ? 'Your location is off' : 'Finding your location…') : t ? t.p.name : 'You are here' }),
+      el('span', {}, !me ? (watchId == null ? 'Tap the target button to turn it on' : 'Keep the app open') : [t ? `${t.why} · ${fmtDist(d * GRID)} · ${fmtDur(walkSecs(d))} walk` : 'Nothing left on your list nearby', fr.length ? `${fr.length} friend${fr.length > 1 ? 's' : ''} live` : ''].filter(Boolean).join(' · '))),
     !following && me ? el('button', { type: 'button', class: 'btn', onclick: () => { following = true; map.setView([me.lat, me.lon], Math.max(map.getZoom(), 17)); drawLive(); } }, ic('locate'), 'Recenter') : null,
-    t && me ? el('button', { type: 'button', class: 'btn', 'aria-label': 'Open place', onclick: () => { setLive(false); openDetail(t.p.id); } }, ic('nav')) : null,
-    el('button', { type: 'button', class: 'btn primary', onclick: () => setLive(false) }, 'End')].filter(Boolean));
+    t && me ? el('button', { type: 'button', class: 'btn primary', 'aria-label': 'Open place', onclick: () => { setLive(false); openDetail(t.p.id); } }, ic('nav'), 'Go') : null].filter(Boolean));
   bar.hidden = false;
 }
-async function setLive(on) {
+function setLive(on) {
   live = on; following = true;
   document.body.classList.toggle('live', on);
-  $('#liveBtn').setAttribute('aria-pressed', String(on));
   if (on) {
-    if (watchId == null) startLocation();
     setSnap('low');
-    if (me) map.setView([me.lat, me.lon], Math.max(map.getZoom(), 17));
-    try { wakeLock = await navigator.wakeLock?.request('screen'); } catch (e) {} // keep the screen on while walking
+    if (me) map.setView([me.lat, me.lon], Math.max(map.getZoom(), 17)); else fitAll();
+    if (watchId == null) startLocation();
+    navigator.wakeLock?.request('screen').then(w => { if (live) wakeLock = w; else w.release(); }, () => {}); // keep the screen on while walking
     loadGroup(true);
-  } else { try { await wakeLock?.release(); } catch (e) {} wakeLock = null; setSnap('mid'); }
+  } else { wakeLock?.release().catch(() => {}); wakeLock = null; setSnap('mid'); }
   drawLive();
 }
 map.on('dragstart', () => { if (live && following) { following = false; drawLive(); } });
 addEventListener('visibilitychange', async () => { if (live && !document.hidden && (!wakeLock || wakeLock.released)) { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch (e) {} } });
-$('#liveBtn').addEventListener('click', () => setLive(!live));
 
 /* ---------- location + alerts ---------- */
 function startLocation() {
@@ -1593,10 +1600,10 @@ function startLocation() {
 function stopLocation() {
   if (watchId != null) navigator.geolocation.clearWatch(watchId);
   watchId = null; me = null; firstFix = true;
-  if (live) setLive(false);
   if (meMarker) { meMarker.remove(); meCircle.remove(); meMarker = meCircle = null; }
   $('#locBtn').classList.remove('busy'); $('#locBtn').setAttribute('aria-pressed', 'false');
   rerender();
+  if (live) drawLive();
 }
 let firstFix = true;
 function onPos(pos) {
