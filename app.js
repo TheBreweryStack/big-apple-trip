@@ -1010,6 +1010,10 @@ async function findEvents() {
 // Signed in: the whole trip is saved to the person's own row and follows them across devices.
 // Signed out, or with no backend configured: everything stays on this device, as before.
 const CFG = window.BIGAPPLE_CONFIG || {};
+// Accounts are username + password. The sign-in service needs an email-shaped id, so the username is stored as
+// username@<usernameDomain>. No email is ever sent to it, and nobody has to own a real address.
+const UDOM = CFG.usernameDomain || 'travelapp-puce-nu.vercel.app';
+const uname = e => { e = e || ''; return e.endsWith('@' + UDOM) ? e.slice(0, -UDOM.length - 1) : e; };
 const sb = (CFG.supabaseUrl && CFG.supabaseKey && window.supabase) ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey) : null;
 let user = null, profile = null, syncT = null, syncMsg = '', lastSynced = 0, recovering = false;
 const hasTrip = s => !!(s && (s.hotel || (s.places && s.places.length) || (s.trip && s.trip.start)));
@@ -1088,40 +1092,38 @@ function accountCard() {
   }
   if (user) {
     return el('div', { class: 'card form' },
-      el('div', { class: 'acct' }, el('span', { class: 'avatar' }, (user.email || '?')[0].toUpperCase()),
-        el('div', { class: 'txt' }, el('b', {}, user.email), el('span', { id: 'syncLine', class: 'sub' }, syncMsg || (lastSynced ? `Saved to your account ${ago(lastSynced)}` : 'Your trip is saved to your account'))),
+      el('div', { class: 'acct' }, el('span', { class: 'avatar' }, (uname(user.email) || '?')[0].toUpperCase()),
+        el('div', { class: 'txt' }, el('b', {}, uname(user.email)), el('span', { id: 'syncLine', class: 'sub' }, syncMsg || (lastSynced ? `Saved to your account ${ago(lastSynced)}` : 'Your trip is saved to your account'))),
         profile?.is_admin ? el('span', { class: 'tag day' }, 'Admin') : null),
       el('div', { class: profile?.is_admin ? 'two' : '' },
         profile?.is_admin ? el('button', { type: 'button', class: 'btn primary', onclick: () => { prevTab = 'me'; go('admin', { snap: 'full' }); } }, ic('users'), 'Admin panel') : null,
         el('button', { type: 'button', class: 'btn block', onclick: async () => { await pushCloud(); await sb.auth.signOut(); toast('Signed out'); } }, 'Sign out')));
   }
   let mode = 'in';
-  const email = el('input', { type: 'email', autocomplete: 'email', required: true, placeholder: 'you@example.com', inputmode: 'email' });
+  const email = el('input', { type: 'text', autocomplete: 'username', required: true, placeholder: 'For example alex_ny', minlength: '3', maxlength: '20', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false' });
   const pass = el('input', { type: 'password', autocomplete: 'current-password', required: true, minlength: '8', placeholder: 'At least 8 characters' });
   const submit = el('button', { type: 'submit', class: 'btn primary block' }, 'Sign in');
   const seg = el('div', { class: 'seg', style: 'grid-template-columns:1fr 1fr' },
     ...[['in', 'Sign in'], ['up', 'Create account']].map(([m, l]) => el('button', { type: 'button', 'aria-pressed': String(m === 'in'), onclick: e => {
       mode = m; seg.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b === e.currentTarget)));
-      submit.textContent = l; pass.autocomplete = m === 'in' ? 'current-password' : 'new-password'; forgot.hidden = m !== 'in'; say('');
+      submit.textContent = l; pass.autocomplete = m === 'in' ? 'current-password' : 'new-password'; forgot.hidden = m !== 'up'; say('');
     } }, l)));
-  const here = location.origin + location.pathname;
-  const forgot = el('button', { type: 'button', class: 'link', onclick: async () => {
-    if (!email.value) return say('Type your email first, then tap this again.', true);
-    const { error } = await sb.auth.resetPasswordForEmail(email.value.trim(), { redirectTo: here });
-    say(error ? error.message : 'Check your email for a link to reset your password.', !!error);
-  } }, 'Forgot password?');
+  const forgot = el('p', { class: 'sub', hidden: true }, 'No email needed. Keep your password somewhere safe: without an email it cannot be reset.');
   return el('form', { class: 'card form', onsubmit: async e => {
-    e.preventDefault(); submit.disabled = true; say(mode === 'in' ? 'Signing in…' : 'Creating your account…');
-    const creds = { email: email.value.trim(), password: pass.value };
-    const { data, error } = mode === 'in' ? await sb.auth.signInWithPassword(creds) : await sb.auth.signUp({ ...creds, options: { emailRedirectTo: here } });
+    e.preventDefault();
+    const u = email.value.trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9._-]{2,19}$/.test(u)) return say('Usernames are 3 to 20 characters: letters, numbers, dot, dash or underscore.', true);
+    submit.disabled = true; say(mode === 'in' ? 'Signing in…' : 'Creating your account…');
+    const creds = { email: `${u}@${UDOM}`, password: pass.value };
+    const { data, error } = mode === 'in' ? await sb.auth.signInWithPassword(creds) : await sb.auth.signUp({ ...creds, options: { data: { username: u } } });
     submit.disabled = false;
-    if (error) return say(/invalid login/i.test(error.message) ? 'That email and password do not match.' : error.message, true);
-    if (mode === 'up' && !data.session) return say('Almost there. Check your email and tap the link to confirm your account.');
+    if (error) return say(/invalid login/i.test(error.message) ? 'That username and password do not match.' : /already registered|already exists/i.test(error.message) ? 'That username is taken. Try another one.' : /confirm/i.test(error.message) ? 'Accounts are not fully switched on yet. Ask the app owner to turn off email confirmation.' : error.message.replace(/email( address)?/gi, 'username'), true);
+    if (mode === 'up' && !data.session) return say(data.user && !(data.user.identities || []).length ? 'That username is taken. Try another one.' : 'Accounts are not fully switched on yet. Ask the app owner to turn off email confirmation.', true);
     toast(mode === 'in' ? 'Signed in' : 'Account created');
   } },
     el('h3', { class: 'sec' }, 'Your account'),
     el('p', { class: 'sub' }, 'Sign in to save your trip to your account and open it on any phone or computer.'),
-    seg, f('Email', email), f('Password', pass), msg, submit, forgot);
+    seg, f('Username', email), f('Password', pass), msg, submit, forgot);
 }
 
 /* ---------- admin panel ---------- */
@@ -1144,14 +1146,14 @@ async function renderAdmin() {
   let q = '';
   const list = el('div', { class: 'list' });
   const draw = () => {
-    const shown = rows.filter(r => (r.email || '').toLowerCase().includes(q));
+    const shown = rows.filter(r => uname(r.email).toLowerCase().includes(q));
     list.replaceChildren(...(shown.length ? shown.map(r => el('button', { type: 'button', class: 'row', onclick: () => adminMenu(r) },
-      el('span', { class: 'tile', style: r.blocked ? '--g:var(--card2)' : r.is_admin ? '--g:var(--ink)' : '' }, (r.email || '?')[0].toUpperCase()),
-      el('span', { class: 'txt' }, el('b', {}, r.email || 'No email'),
+      el('span', { class: 'tile', style: r.blocked ? '--g:var(--card2)' : r.is_admin ? '--g:var(--ink)' : '' }, (uname(r.email) || '?')[0].toUpperCase()),
+      el('span', { class: 'txt' }, el('b', {}, uname(r.email) || 'No name'),
         el('span', {}, [r.blocked ? 'Blocked' : r.is_admin ? 'Admin' : '', `Joined ${fmtD(r.created_at)}`, `${r.places} ${r.places === 1 ? 'place' : 'places'}`, `seen ${ago(new Date(r.last_seen).getTime())}`].filter(Boolean).join(' · '))),
       r.id === user.id ? el('span', { class: 'tag' }, 'You') : null)) : [el('div', { class: 'row' }, el('span', { class: 'sub' }, 'No one matches that search.'))]));
   };
-  const search = el('input', { type: 'search', placeholder: 'Search by email', 'aria-label': 'Search people', oninput: e => { q = e.target.value.trim().toLowerCase(); draw(); } });
+  const search = el('input', { type: 'search', placeholder: 'Search by username', 'aria-label': 'Search people', oninput: e => { q = e.target.value.trim().toLowerCase(); draw(); } });
   draw();
   box.replaceChildren(head, stats, el('div', { class: 'searchbox' }, ic('search'), search), list,
     el('p', { class: 'sub' }, 'You can see who has an account and how much they have planned, but not the places in their trips.'));
@@ -1160,7 +1162,7 @@ function adminMenu(r) {
   if (r.id === user.id) return toast('This is you. Ask another admin to change your access.');
   const act = async (fn, okMsg) => { const { error } = await fn(); toast(error ? error.message : okMsg); if (!error) renderAdmin(); };
   const confirmFirst = (label, fn) => () => actionSheet(`${label}?`, [{ icon: 'check', label: `Yes, ${label.toLowerCase()}`, fn }]);
-  actionSheet(r.email || 'Account', [
+  actionSheet(uname(r.email) || 'Account', [
     r.blocked ? null : { icon: 'star', label: r.is_admin ? 'Remove admin access' : 'Make admin', fn: () => act(() => sb.rpc('trip_admin_set', { target: r.id, make_admin: !r.is_admin, make_blocked: false }), r.is_admin ? 'Admin access removed' : 'Now an admin') },
     { icon: 'x', label: r.blocked ? 'Unblock' : 'Block this account', fn: r.blocked
       ? () => act(() => sb.rpc('trip_admin_set', { target: r.id, make_admin: false, make_blocked: false }), 'Unblocked')
