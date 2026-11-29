@@ -98,7 +98,8 @@ const blank = () => ({
   places: [],
   friends: [],
   settings: { alerts: true, radius: 300, tmKey: '', myName: '' },
-  alerted: {}
+  alerted: {},
+  past: [] // finished trips, newest first
 });
 let S = load();
 let me = null, watchId = null;
@@ -489,6 +490,42 @@ function tripStatus() {
   if (t > days[days.length - 1]) return { label: 'Trip complete', day: days[days.length - 1] };
   return { label: `Day ${days.indexOf(t) + 1} of ${days.length}`, day: t };
 }
+/* ---------- finished trips ---------- */
+const tripEnded = () => !!S.trip.end && isoToday() > S.trip.end;
+const curTrip = () => !!(S.trip.start || S.hotel || S.places.length);
+function archiveCurrent() {
+  if (!curTrip()) return;
+  if (!Array.isArray(S.past)) S.past = [];
+  S.past.unshift({ id: Date.now().toString(36), trip: { name: S.trip.name, start: S.trip.start, end: S.trip.end }, hotel: S.hotel, places: S.places, doneAt: isoToday() });
+  S.trip = { name: '', start: '', end: '' }; S.hotel = null; S.places = []; S.alerted = {}; selDay = null;
+}
+function finishTrip() {
+  const name = S.trip.name || 'Your trip';
+  archiveCurrent(); save(); go('today'); drawPlaces(); toast(`${name} is complete`);
+}
+// asked on Home once the end date has passed; "Not yet" waits until tomorrow
+function completeCard() {
+  if (!tripEnded() || S.trip.askedOn === isoToday()) return null;
+  return el('div', { class: 'card form' }, el('h3', { class: 'sec' }, 'Is your trip complete?'),
+    el('p', { class: 'sub' }, `${S.trip.name || 'Your trip'} ended on ${shortDate(S.trip.end)}. Marking it complete moves it to Past trips and gives you a fresh start for the next one.`),
+    el('div', { class: 'two' }, el('button', { type: 'button', class: 'btn primary', onclick: finishTrip }, ic('check'), 'Yes, it is done'),
+      el('button', { type: 'button', class: 'btn', onclick: () => { S.trip.askedOn = isoToday(); save(); rerender(); toast('Okay. Change the end date in Trip if you are staying longer.'); } }, 'Not yet')));
+}
+function pastList() {
+  const past = Array.isArray(S.past) ? S.past : [];
+  if (!past.length) return null;
+  const open = t => actionSheet(t.trip.name || 'Past trip', [
+    { icon: 'calendar', label: curTrip() ? 'Open again (current trip moves to Past trips)' : 'Open again', fn: () => {
+      S.past = S.past.filter(x => x !== t); archiveCurrent();
+      S.trip = { ...t.trip, askedOn: isoToday() }; S.hotel = t.hotel; S.places = t.places || []; save(); go('today'); drawPlaces(); fitAll(); toast('Trip opened again'); } },
+    { icon: 'trash', label: 'Delete this trip', fn: () => { (t.places || []).forEach(p => { if (p.file) dropFile(p.file); }); S.past = S.past.filter(x => x !== t); save(); rerender(); toast('Trip deleted'); } }
+  ]);
+  return el('div', {}, el('h3', { class: 'sec' }, 'Past trips'), el('div', { class: 'list' }, past.map(t => {
+    const real = (t.places || []).filter(p => p.type !== 'break'), seen = real.filter(p => p.done).length;
+    return el('button', { type: 'button', class: 'row', onclick: () => open(t) }, el('span', { class: 'tile' }, ic('check')),
+      el('span', { class: 'txt' }, el('b', {}, t.trip.name || 'Trip'), el('span', {}, [t.trip.start && t.trip.end ? `${shortDate(t.trip.start)} – ${shortDate(t.trip.end)}` : 'No dates', `${real.length} ${real.length === 1 ? 'place' : 'places'}`, seen ? `${seen} visited` : ''].filter(Boolean).join(' · '))));
+  })));
+}
 /* ---------- weather (Open-Meteo: free, no key) ---------- */
 const WX = { 0: ['Clear', '☀️'], 1: ['Mostly clear', '🌤️'], 2: ['Partly cloudy', '⛅'], 3: ['Cloudy', '☁️'], 45: ['Fog', '🌫️'], 48: ['Fog', '🌫️'],
   51: ['Light drizzle', '🌦️'], 53: ['Drizzle', '🌦️'], 55: ['Drizzle', '🌦️'], 56: ['Freezing drizzle', '🌧️'], 57: ['Freezing drizzle', '🌧️'],
@@ -595,7 +632,7 @@ function renderToday() {
       el('div', { class: 'meta' }, el('span', {}, 'Plan each day, save places for later, and find your way around.')),
       el('button', { type: 'button', class: 'btn hero-btn', onclick: () => go('me', { snap: 'full' }) }, ic('plus'), 'Create a trip plan'));
     const near = el('div', {});
-    box.replaceChildren(...[hero, S.settings.country ? null : homeCard(), weatherCard(mePt(), 'Weather near you'), near,
+    box.replaceChildren(...[hero, S.settings.country ? null : homeCard(), weatherCard(mePt(), 'Weather near you'), near, pastList(),
       el('button', { type: 'button', class: 'link center', onclick: loadSample }, 'Not sure where to start? Load a sample trip')].filter(Boolean));
     freshNearby(near);
     return;
@@ -611,6 +648,7 @@ function renderToday() {
   hero.append(el('div', { class: 'stats' }, stat(planned, 'Planned'), stat(wish, 'Wishlist'), stat(done, 'Visited')));
 
   const kids = [hero];
+  if (completeCard()) kids.push(completeCard());
   if (!S.settings.country) kids.push(homeCard());
   if (S.hotel) kids.push(weatherCard(hotelPt(), `Weather at ${S.hotel.name || 'your hotel'}`));
   // up next
@@ -642,6 +680,7 @@ function renderToday() {
   }
   kids.push(el('h3', { class: 'sec' }, 'Explore nearby'),
     el('div', { class: 'chips' }, Object.entries(CATS).map(([k, [label, icon]]) => el('button', { type: 'button', class: 'chip', onclick: () => { exploreCat = k; go('explore'); findNearby(); } }, ic(icon), label))));
+  if (pastList()) kids.push(pastList());
   if (shownFriends().length) kids.push(el('h3', { class: 'sec' }, `Friends in ${group?.name || 'your group'}`), friendList());
   box.replaceChildren(...kids);
 }
@@ -1299,7 +1338,7 @@ const UDOM = CFG.usernameDomain || 'travelapp-puce-nu.vercel.app';
 const uname = e => { e = e || ''; return e.endsWith('@' + UDOM) ? e.slice(0, -UDOM.length - 1) : e; };
 const sb = (CFG.supabaseUrl && CFG.supabaseKey && window.supabase) ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey) : null;
 let user = null, profile = null, syncT = null, syncMsg = '', lastSynced = 0, recovering = false;
-const hasTrip = s => !!(s && (s.hotel || (s.places && s.places.length) || (s.trip && s.trip.start)));
+const hasTrip = s => !!(s && (s.hotel || (s.places && s.places.length) || (s.trip && s.trip.start) || (s.past && s.past.length) || (s.settings && s.settings.country)));
 function queueSync() {
   if (!sb || !user || profile?.blocked) return;
   if (syncT) return; // already scheduled; it sends the latest state when it fires
@@ -1568,7 +1607,8 @@ function renderMe() {
     const b = e.currentTarget;
     if (!b.dataset.armed) { b.dataset.armed = '1'; b.textContent = 'Tap again to clear'; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = 'Clear all'; } }, 3000); return; }
     const keep = (({ country, tz, dist, temp }) => ({ country, tz, dist, temp }))(S.settings);
-    S = blank(); Object.assign(S.settings, JSON.parse(JSON.stringify(keep))); if (user) S.owner = user.id; save(); go('today'); drawPlaces(); toast('Cleared');
+    const past = S.past || [];
+    S = blank(); S.past = past; Object.assign(S.settings, JSON.parse(JSON.stringify(keep))); if (user) S.owner = user.id; save(); go('today'); drawPlaces(); toast('Cleared');
   } }, 'Clear all');
   const data = el('div', { class: 'card form' }, el('h3', { class: 'sec' }, 'Your data'),
     el('p', { class: 'sub' }, 'Everything is saved on this device only.'),
