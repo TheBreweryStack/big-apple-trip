@@ -99,6 +99,7 @@ const blank = () => ({
   friends: [],
   settings: { alerts: true, radius: 300, tmKey: '', myName: '' },
   alerted: {},
+  dayStart: {}, // 'YYYY-MM-DD' -> 'HH:MM' the person heads out
   past: [] // finished trips, newest first
 });
 let S = load();
@@ -112,7 +113,7 @@ function load() {
   return blank();
 }
 function save(fromCloud) {
-  if (!fromCloud) { S.updated = Date.now(); queueSync(); }
+  if (fromCloud) autoBaseline(); else { S.updated = Date.now(); queueSync(); autoCheck(); }
   try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Could not save on this device'); }
 }
 
@@ -497,7 +498,7 @@ function archiveCurrent() {
   if (!curTrip()) return;
   if (!Array.isArray(S.past)) S.past = [];
   S.past.unshift({ id: Date.now().toString(36), trip: { name: S.trip.name, start: S.trip.start, end: S.trip.end }, hotel: S.hotel, places: S.places, doneAt: isoToday() });
-  S.trip = { name: '', start: '', end: '' }; S.hotel = null; S.places = []; S.alerted = {}; selDay = null;
+  S.trip = { name: '', start: '', end: '' }; S.hotel = null; S.places = []; S.alerted = {}; S.dayStart = {}; selDay = null;
 }
 function finishTrip() {
   const name = S.trip.name || 'Your trip';
@@ -517,7 +518,7 @@ function pastList() {
   const open = t => actionSheet(t.trip.name || 'Past trip', [
     { icon: 'calendar', label: curTrip() ? 'Open again (current trip moves to Past trips)' : 'Open again', fn: () => {
       S.past = S.past.filter(x => x !== t); archiveCurrent();
-      S.trip = { ...t.trip, askedOn: isoToday() }; S.hotel = t.hotel; S.places = t.places || []; save(); go('today'); drawPlaces(); fitAll(); toast('Trip opened again'); } },
+      S.trip = { ...t.trip, askedOn: isoToday() }; S.hotel = t.hotel; S.places = t.places || []; autoBaseline(); save(); go('today'); drawPlaces(); fitAll(); toast('Trip opened again'); } },
     { icon: 'trash', label: 'Delete this trip', fn: () => { (t.places || []).forEach(p => { if (p.file) dropFile(p.file); }); S.past = S.past.filter(x => x !== t); save(); rerender(); toast('Trip deleted'); } }
   ]);
   return el('div', {}, el('h3', { class: 'sec' }, 'Past trips'), el('div', { class: 'list' }, past.map(t => {
@@ -733,6 +734,9 @@ function renderPlan() {
   const wishCount = S.places.filter(p => !p.day && !p.done).length;
   const kids = [head, planSeg('plan'), pills, el('div', { class: 'h-row' }, el('h3', { class: 'sec' }, dayLabel(selDay)),
     stops.length ? el('span', { class: 'sub', style: 'white-space:nowrap' }, `${fmtDist(total * GRID)} · ${fmtDur(walkSecs(total))} on foot`) : null)];
+  const startIn = el('input', { type: 'time', value: (S.dayStart || {})[selDay] || '', 'aria-label': 'Start time', onchange: e => { if (!S.dayStart) S.dayStart = {}; if (e.target.value) S.dayStart[selDay] = e.target.value; else delete S.dayStart[selDay]; save(); if (!autoOn() && stops.length) toast('Tap Best order to plan from this time'); } });
+  const autoIn = el('input', { type: 'checkbox', checked: autoOn(), onchange: e => { S.settings.auto = e.target.checked; save(); if (e.target.checked && stops.length) optimizeDay(selDay, S.settings.autoMode || 'foot', true); toast(e.target.checked ? 'The app will order each day for you' : 'Automatic ordering is off'); } });
+  kids.push(el('div', { class: 'card dayset' }, el('label', { class: 'field' }, 'I head out at', startIn), el('label', { class: 'switch' }, 'Order my day automatically', autoIn)));
   if (stops.length >= 2) kids.push(el('div', { class: 'two' },
     el('button', { type: 'button', class: 'btn primary', onclick: () => optimizeMenu(selDay) }, ic('sparkle'), 'Best order'),
     el('button', { type: 'button', class: 'btn', disabled: !H, onclick: () => addBreak(selDay) }, ic('bed'), 'Hotel break')));
@@ -803,8 +807,8 @@ function solveLoop(m, n, fixedStart, fixedEnd) {
 }
 function optimizeMenu(day) {
   actionSheet('Find the best order', [
-    { icon: 'walk', label: 'Best for walking', fn: () => optimizeDay(day, 'foot') },
-    { icon: 'car', label: 'Best for driving or Uber', fn: () => optimizeDay(day, 'car') }
+    { icon: 'walk', label: 'Best for walking', fn: () => { S.settings.autoMode = 'foot'; optimizeDay(day, 'foot'); } },
+    { icon: 'car', label: 'Best for driving or Uber', fn: () => { S.settings.autoMode = 'car'; optimizeDay(day, 'car'); } }
   ]);
 }
 const isBooked = p => !!(p && p.booked && p.time && p.type !== 'break');
@@ -854,14 +858,17 @@ function planSegment(seg, m, hasHotel, clock0) {
   }
   return { seq, ...sim(seq) };
 }
-async function optimizeDay(day, profile) {
+async function optimizeDay(day, profile, quiet) {
   const H = hotelPt();
   const items = dayItems(day);
   // split at hotel breaks; each stretch is planned on its own
   const segs = [[]]; const breaks = [];
   items.forEach(p => { if (p.type === 'break') { breaks.push(p); segs.push([]); } else segs[segs.length - 1].push(p); });
-  const anyBooked = items.some(isBooked);
-  toast(anyBooked ? 'Planning around your bookings…' : 'Finding the shortest route…');
+  const anyBooked = items.some(isBooked), ds = (S.dayStart || {})[day];
+  // with a start time (or in automatic mode) every stop gets an arrival time, not just days with bookings
+  const timed = anyBooked || !!ds || !!quiet;
+  const orderBefore = items.map(p => p.id).join();
+  if (!quiet) toast(anyBooked ? 'Planning around your bookings…' : 'Finding the shortest route…');
   const legSum = async seq => { // total time of hotel -> seq -> hotel
     let t = 0;
     for (const seg of seq) { const pts = (H ? [H] : []).concat(seg); if (pts.length < 2) continue; const { m } = await costMatrix(pts, profile); let prev = 0; for (let i = 1; i < pts.length; i++) { t += m[prev][i]; prev = i; } if (H) t += m[prev][0]; }
@@ -872,12 +879,12 @@ async function optimizeDay(day, profile) {
   const newSegs = [], lateFor = [];
   // the day starts at 9, or earlier if the first booking needs it
   const firstBooked = items.filter(isBooked).map(p => toMin(p.time)).sort((a, b) => a - b)[0];
-  let clock = firstBooked != null ? Math.min(DAY_START, firstBooked - 45) : DAY_START;
+  let clock = ds ? toMin(ds) : firstBooked != null ? Math.min(DAY_START, firstBooked - 45) : DAY_START;
   for (let si = 0; si < segs.length; si++) {
     const seg = segs[si];
     const pts = (H ? [H] : []).concat(seg);
     if (!seg.length) newSegs.push(seg);
-    else if (!anyBooked) {
+    else if (!timed) {
       if (seg.length < 2) newSegs.push(seg);
       else {
         const { m, real } = await costMatrix(pts, profile); usedReal = usedReal && real;
@@ -895,7 +902,7 @@ async function optimizeDay(day, profile) {
       clock = r.end;
     }
     const br = breaks[si];
-    if (br && anyBooked) { if (br.time && toMin(br.time) > clock) clock = toMin(br.time); else br.time = toHM(clock); clock += BREAK_MIN; }
+    if (br && timed) { if (br.time && toMin(br.time) > clock) clock = toMin(br.time); else br.time = toHM(clock); clock += BREAK_MIN; }
   }
   const after = await legSum(newSegs);
   const ordered = []; newSegs.forEach((sg, i) => { ordered.push(...sg); if (breaks[i]) ordered.push(breaks[i]); });
@@ -905,20 +912,49 @@ async function optimizeDay(day, profile) {
   const saved = before - after;
   const how = profile === 'foot' ? 'walking' : 'driving';
   let timesOk = true;
-  if (!anyBooked) {
+  if (!timed) {
     // keep the same time slots, moved along with the new order (10:00 stays the first stop, and so on)
     const realOrder = ordered.filter(p => p.type !== 'break');
     const slotsT = realOrder.map(p => p.time).filter(Boolean).sort();
     if (slotsT.length === realOrder.length) realOrder.forEach((p, i) => { p.time = slotsT[i]; });
     else if (slotsT.length) timesOk = realOrder.filter(p => p.time).every((p, i, a) => i === 0 || p.time >= a[i - 1].time);
   }
-  save(); renderPlan(); drawDayRoute(); drawPlaces();
+  autoSig[day] = daySig(day); // this plan is the answer for the day as it stands
+  save(); if (!quiet) { renderPlan(); drawDayRoute(); } else if (!selectedId) { rerender(); if (tab === 'plan') drawDayRoute(); } drawPlaces();
+  if (quiet) {
+    if (lateFor.length) toast(`Tight day: you would reach ${lateFor[0].p.name} about ${lateFor[0].late} min after your booking.`);
+    else if (ordered.map(p => p.id).join() !== orderBefore) toast(`${dayLabel(day)} reordered for the shortest route`);
+    return;
+  }
   if (lateFor.length) toast(`Tight day: you would reach ${lateFor[0].p.name} about ${lateFor[0].late} min after your booking. Move or drop a stop.`);
   else if (anyBooked) toast(`Planned around ${items.filter(isBooked).length === 1 ? 'your booking' : 'your bookings'}. Times on other stops are estimates.`);
   else toast(saved > 60 ? `New order saves about ${fmtDur(saved)} of ${how}${timesOk ? '' : '. Check your times'}` : `This is already the best order for ${how}`);
   if (!usedReal) console.info('Best order used straight-line distances (routing server unavailable).');
 }
 
+/* ---------- automatic planning ----------
+   Whenever what is on a day changes (a stop added, moved in, removed, a booking or the start time edited), the day is
+   re-planned on its own. The signature ignores order and estimated times, so the plan itself never triggers a re-plan,
+   and moving stops by hand is left alone. */
+var autoReady = false; // set once the app has started, so loading saved data never triggers a re-plan
+const autoSig = {}, autoT = {};
+const autoOn = () => S.settings.auto !== false;
+function daySig(day) {
+  const h = S.hotel ? `${S.hotel.lat},${S.hotel.lon}` : '';
+  return [h, (S.dayStart || {})[day] || '', ...dayItems(day).map(p => p.id + (isBooked(p) ? '@' + p.time : '') + (p.type === 'break' ? '#' : '')).sort()].join('|');
+}
+function autoBaseline() { if (!autoReady) return; Object.keys(autoSig).forEach(k => delete autoSig[k]); tripDays().forEach(d => { autoSig[d] = daySig(d); }); }
+function autoCheck() {
+  if (!autoReady) return;
+  tripDays().forEach(d => {
+    const sig = daySig(d);
+    if (autoSig[d] === sig) return;
+    autoSig[d] = sig;
+    if (!autoOn() || !dayStops(d).length) return;
+    clearTimeout(autoT[d]);
+    autoT[d] = setTimeout(() => { if (autoOn() && dayStops(d).length) optimizeDay(d, S.settings.autoMode || 'foot', true).catch(() => {}); }, 700);
+  });
+}
 /* ---------- hotel breaks ---------- */
 function addBreak(day) {
   if (!S.hotel) return toast('Add your hotel first');
@@ -1850,7 +1886,7 @@ function exportBackup() {
 }
 async function importBackup(e) {
   const f = e.target.files[0]; if (!f) return;
-  try { const j = JSON.parse(await f.text()); if (!Array.isArray(j.places)) throw 0; S = Object.assign(blank(), j); save(); go('today'); fitAll(); toast('Backup loaded'); }
+  try { const j = JSON.parse(await f.text()); if (!Array.isArray(j.places)) throw 0; S = Object.assign(blank(), j); autoBaseline(); save(); go('today'); fitAll(); toast('Backup loaded'); }
   catch (err) { toast('That file is not a trip backup'); }
   e.target.value = '';
 }
@@ -1875,8 +1911,8 @@ function loadSample() {
     mk('DUMBO', 'Washington St, Brooklyn', 40.7033, -73.9881, null, 'viewpoint', '', 'Photo spot under the Manhattan Bridge'),
     mk('Washington Square Park', 'Greenwich Village', 40.7308, -73.9973, null, 'park')
   ];
-  S.alerted = {};
-  save(); go('today'); fitAll(); toast('Sample trip loaded');
+  S.alerted = {}; S.dayStart = {};
+  autoBaseline(); save(); go('today'); fitAll(); toast('Sample trip loaded');
 }
 
 /* ---------- boot ---------- */
@@ -1901,6 +1937,7 @@ if (sb) {
   } catch (e) {}
 })();
 setSnap(DESKTOP() ? 'mid' : 'mid', false);
+autoReady = true; autoBaseline();
 go('today');
 drawFriends();
 fitAll();
