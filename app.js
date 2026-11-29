@@ -1,4 +1,4 @@
-/* Crosstown (formerly Crosstown; storage keys keep the old name so saved trips survive): a no-build trip planner for New York that works without any key.
+/* Trailhead (formerly Big Apple Trip; storage keys keep the old name so saved trips survive): a no-build trip planner for New York that works without any key.
    Map: Leaflet + OpenStreetMap tiles. Search: Nominatim. Routes: OSRM (routing.openstreetmap.de).
    With a Google Maps key, the map, search autofill and travel times come from Google instead (see below).
    Nearby: Overpass API. Photos: Wikipedia. Events: Ticketmaster Discovery API (free key, optional).
@@ -76,7 +76,7 @@ function look(cat = '') {
   if (/event|concert|show|music|sport/.test(c)) return ['ticket', 'linear-gradient(135deg,#ff4d6d,#7b2cbf)'];
   if (/hotel/.test(c)) return ['bed', 'linear-gradient(135deg,#3a4256,#121725)'];
   if (/view|attraction|monument|memorial|historic|building/.test(c)) return ['star', 'linear-gradient(135deg,#3ab0ff,#1e5bd8)'];
-  return ['pin', 'linear-gradient(135deg,#ff8a3d,#ff5a36)'];
+  return ['pin', 'linear-gradient(135deg,#4ccb8c,#1f9d6b)'];
 }
 function photoEl(p, cls = '') {
   const [i, g] = look(p.cat);
@@ -589,7 +589,7 @@ function drawDayRoute() {
   if (H) pts.push([H.lat, H.lon]);
   dayItems(selDay).forEach(p => pts.push(p.type === 'break' && H ? [H.lat, H.lon] : [p.lat, p.lon]));
   if (H && pts.length > 1) pts.push([H.lat, H.lon]);
-  if (pts.length > 1) L.polyline(pts, { color: '#ff5a36', weight: 4, opacity: .75, dashArray: '2 9', lineCap: 'round' }).addTo(layers.route);
+  if (pts.length > 1) L.polyline(pts, { color: '#1f9d6b', weight: 4, opacity: .75, dashArray: '2 9', lineCap: 'round' }).addTo(layers.route);
   fit(pts);
 }
 
@@ -914,7 +914,7 @@ async function openDetail(id, refresh) {
     transit ? null : card('line', 'nav', 'Straight line', fmtDist(haversine(o, p)), 'As the crow flies'));
   layers.route.clearLayers();
   const geo = selectedMode === 'walk' ? walk.geo : selectedMode === 'line' ? null : selectedMode === 'transit' && transit ? transit.geo : drive.geo;
-  if (geo) L.geoJSON(geo, { style: { color: selectedMode === 'walk' ? '#1e7bff' : selectedMode === 'transit' && transit ? '#7a3cff' : '#ff5a36', weight: 6, opacity: .9, dashArray: selectedMode === 'walk' ? '1 10' : null, lineCap: 'round' } }).addTo(layers.route);
+  if (geo) L.geoJSON(geo, { style: { color: selectedMode === 'walk' ? '#1e7bff' : selectedMode === 'transit' && transit ? '#7a3cff' : '#1f9d6b', weight: 6, opacity: .9, dashArray: selectedMode === 'walk' ? '1 10' : null, lineCap: 'round' } }).addTo(layers.route);
   else L.polyline([[o.lat, o.lon], [p.lat, p.lon]], { color: '#6b7080', weight: 3, dashArray: '4 8' }).addTo(layers.route);
   if (!refresh) fit([[o.lat, o.lon], [p.lat, p.lon]], 16);
 }
@@ -1137,7 +1137,7 @@ function showGate(on) {
   if (!g || g.hidden === !on) return;
   g.hidden = !on;
   g.replaceChildren(...(on ? [el('div', { class: 'gate-in' },
-    el('div', { class: 'gate-brand' }, el('img', { class: 'gate-logo', src: 'icon.svg', alt: '', width: '76', height: '76' }), el('h1', {}, 'Crosstown'),
+    el('div', { class: 'gate-brand' }, el('img', { class: 'gate-logo', src: 'icon.svg', alt: '', width: '76', height: '76' }), el('h1', {}, 'Trailhead'),
       el('p', {}, 'Plan your days, see what is near you, and get there the easy way.')),
     authForm())] : []));
 }
@@ -1348,7 +1348,7 @@ async function askNotify() {
   if (!('Notification' in window)) { toast('Notifications are not supported here. In-app alerts still work.'); return; }
   const r = await Notification.requestPermission();
   toast(r === 'granted' ? 'Notifications are on' : 'Notifications are off. In-app alerts still work.');
-  if (r === 'granted') notify('Notifications are on', { body: 'You will hear from Crosstown when you are near a saved place.', tag: 'hello' });
+  if (r === 'granted') notify('Notifications are on', { body: 'You will hear from Trailhead when you are near a saved place.', tag: 'hello' });
   if (tab === 'me') renderMe();
 }
 function notifyCard() {
@@ -1359,15 +1359,15 @@ function notifyCard() {
     state = dot('', 'Not available');
     body = IOS && !INSTALLED
       ? [el('p', { class: 'sub' }, 'On iPhone and iPad, notifications work once the app is on your home screen:'),
-         el('ol', { class: 'steps' }, el('li', {}, 'Tap the Share button in Safari.'), el('li', {}, 'Choose Add to Home Screen.'), el('li', {}, 'Open Crosstown from the home screen and come back here.'))]
+         el('ol', { class: 'steps' }, el('li', {}, 'Tap the Share button in Safari.'), el('li', {}, 'Choose Add to Home Screen.'), el('li', {}, 'Open Trailhead from the home screen and come back here.'))]
       : [el('p', { class: 'sub' }, 'This browser does not support notifications. The alert banner inside the app still works.')];
   } else if (perm === 'granted') {
     state = dot('ok', 'On for this device');
     body = [el('p', { class: 'sub' }, 'You get a notification when you are near a saved place, even when the app is in the background.'),
-      el('button', { type: 'button', class: 'btn block', onclick: () => { notify('Test from Crosstown', { body: 'Notifications are working on this device.', tag: 'test' }); toast('Test sent'); } }, ic('bell'), 'Send a test')];
+      el('button', { type: 'button', class: 'btn block', onclick: () => { notify('Test from Trailhead', { body: 'Notifications are working on this device.', tag: 'test' }); toast('Test sent'); } }, ic('bell'), 'Send a test')];
   } else if (perm === 'denied') {
     state = dot('', 'Blocked');
-    body = [el('p', { class: 'sub' }, IOS ? 'Notifications are blocked. Open Settings, Notifications, Crosstown, and allow them.' : 'Notifications are blocked for this site. Tap the lock icon next to the address, allow notifications, then reload.')];
+    body = [el('p', { class: 'sub' }, IOS ? 'Notifications are blocked. Open Settings, Notifications, Trailhead, and allow them.' : 'Notifications are blocked for this site. Tap the lock icon next to the address, allow notifications, then reload.')];
   } else {
     state = dot('', 'Off');
     body = [el('p', { class: 'sub' }, 'Get a notification on this phone or computer when you are near a saved place.'),
