@@ -368,3 +368,8 @@ body.live .sheet{transform:translateY(110%);transition:transform .3s var(--ease)
 .seg.two-seg{grid-template-columns:repeat(2,minmax(0,1fr))}
 .dayset{display:flex;flex-direction:column;gap:12px;padding:14px 16px}
 .dayset .field input{background:var(--sheet)}
+.aicard{display:flex;flex-direction:column;gap:8px;padding:14px 16px}
+.aicard b{display:flex;align-items:center;gap:6px}
+.aicard b .ic{width:18px;height:18px;color:var(--accent)}
+.aicard .chips{margin:0}
+.sub.stay{font-weight:700;color:var(--accent)}

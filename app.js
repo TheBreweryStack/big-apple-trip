@@ -727,7 +727,7 @@ function renderPlan() {
     if (prev) { tl.append(leg(prev, p)); total += haversine(prev, p); }
     tl.append(el('button', { type: 'button', class: 'stop' + (p.done ? ' done' : ''), onclick: () => openDetail(p.id) },
       el('div', { class: 'rail' }, el('span', { class: 'num' }, p.done ? '✓' : n)),
-      el('div', { class: 'scard' }, photoEl(p), el('div', {}, p.time ? el('div', { class: 'time' }, fmtTime(p.time), p.booked ? el('span', { class: 'bk' }, p.guests ? `Booked · ${p.guests}` : 'Booked') : null) : p.booked ? el('div', { class: 'time' }, el('span', { class: 'bk' }, 'Booked, no time yet')) : null, el('h4', {}, p.name), el('div', { class: 'sub' }, p.notes || p.blurb || p.address || '')))));
+      el('div', { class: 'scard' }, photoEl(p), el('div', {}, p.time ? el('div', { class: 'time' }, fmtTime(p.time), p.booked ? el('span', { class: 'bk' }, p.guests ? `Booked · ${p.guests}` : 'Booked') : null) : p.booked ? el('div', { class: 'time' }, el('span', { class: 'bk' }, 'Booked, no time yet')) : null, el('h4', {}, p.name), el('div', { class: 'sub' }, p.notes || p.aiNote || p.blurb || p.address || ''), p.dwell && aiOn() ? el('div', { class: 'sub stay' }, `About ${fmtDur(p.dwell * 60)} here`) : null))));
     prev = p;
   });
   if (H && prev && prev !== H) { tl.append(leg(prev, H)); total += haversine(prev, H); tl.append(hotelRow('Back to your hotel')); }
@@ -737,6 +737,7 @@ function renderPlan() {
   const startIn = el('input', { type: 'time', value: (S.dayStart || {})[selDay] || '', 'aria-label': 'Start time', onchange: e => { if (!S.dayStart) S.dayStart = {}; if (e.target.value) S.dayStart[selDay] = e.target.value; else delete S.dayStart[selDay]; save(); if (!autoOn() && stops.length) toast('Tap Best order to plan from this time'); } });
   const autoIn = el('input', { type: 'checkbox', checked: autoOn(), onchange: e => { S.settings.auto = e.target.checked; save(); if (e.target.checked && stops.length) optimizeDay(selDay, S.settings.autoMode || 'foot', true); toast(e.target.checked ? 'The app will order each day for you' : 'Automatic ordering is off'); } });
   kids.push(el('div', { class: 'card dayset' }, el('label', { class: 'field' }, 'I head out at', startIn), el('label', { class: 'switch' }, 'Order my day automatically', autoIn)));
+  if (aiCard(selDay)) kids.push(aiCard(selDay));
   if (stops.length >= 2) kids.push(el('div', { class: 'two' },
     el('button', { type: 'button', class: 'btn primary', onclick: () => optimizeMenu(selDay) }, ic('sparkle'), 'Best order'),
     el('button', { type: 'button', class: 'btn', disabled: !H, onclick: () => addBreak(selDay) }, ic('bed'), 'Hotel break')));
@@ -815,6 +816,9 @@ const isBooked = p => !!(p && p.booked && p.time && p.type !== 'break');
 const toMin = t => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
 const toHM = n => { n = Math.max(0, Math.min(23 * 60 + 55, Math.round(n / 5) * 5)); return `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`; };
 const DWELL = 75, DWELL_BOOKED = 90, BREAK_MIN = 60, DAY_START = 9 * 60; // minutes
+// best part of the day for a stop (from the AI helper), as [earliest, latest] arrival in minutes. Missing it costs a little,
+// so dinner lands in the evening when the route allows, but it never beats a confirmed booking.
+const BEST_WIN = { morning: [0, 12 * 60], midday: [11 * 60, 14 * 60], afternoon: [12 * 60, 17 * 60 + 30], evening: [17 * 60, 24 * 60] };
 /* Order one stretch of the day (between hotel visits). Confirmed bookings are fixed points in time order; the other
    stops are slotted in where they add the least travel without making you late for a booking, then each gap is
    untangled with 2-opt. m is the travel matrix in seconds, node 0 is the hotel when there is one. */
@@ -825,13 +829,14 @@ function planSegment(seg, m, hasHotel, clock0) {
   const travel = (a, b) => (a == null || b == null ? 0 : m[a][b] / 60);
   // walk the sequence against the clock: returns arrival minutes per stop and how late each booking would be
   const sim = seq => {
-    let t = clock0, prev = hasHotel ? 0 : null, late = 0; const arr = [];
+    let t = clock0, prev = hasHotel ? 0 : null, late = 0, off = 0; const arr = [];
     for (const p of seq) {
       t += travel(prev, node(p)); arr.push(t);
-      if (isBooked(p)) { late += Math.max(0, t - toMin(p.time) - 5); t = Math.max(t, toMin(p.time)) + DWELL_BOOKED; } else t += DWELL;
+      if (isBooked(p)) { late += Math.max(0, t - toMin(p.time) - 5); t = Math.max(t, toMin(p.time)) + (p.dwell || DWELL_BOOKED); }
+      else { const w = BEST_WIN[p.best]; if (w) off += Math.max(0, w[0] - t, t - w[1]); t += p.dwell || DWELL; }
       prev = node(p);
     }
-    return { arr, late, end: t + (hasHotel ? travel(prev, 0) : 0) };
+    return { arr, late, off, end: t + (hasHotel ? travel(prev, 0) : 0) };
   };
   const dist = seq => { let c = 0, prev = hasHotel ? 0 : null; for (const p of seq) { c += travel(prev, node(p)); prev = node(p); } return c + (hasHotel ? travel(prev, 0) : 0); };
   let seq = anchors.slice();
@@ -841,7 +846,7 @@ function planSegment(seg, m, hasHotel, clock0) {
     let best = null;
     for (let i = 0; i <= seq.length; i++) {
       const cand = seq.slice(0, i).concat(f, seq.slice(i)), r = sim(cand);
-      const score = r.late * 1000 + dist(cand); // being late for a booking is far worse than extra travel
+      const score = r.late * 1000 + dist(cand) + r.off * 0.4; // being late for a booking is far worse than extra travel
       if (!best || score < best.score) best = { score, cand };
     }
     seq = best.cand;
@@ -853,7 +858,8 @@ function planSegment(seg, m, hasHotel, clock0) {
     for (let i = 0; i < seq.length - 1; i++) for (let j = i + 1; j < seq.length; j++) {
       if (seq.slice(i, j + 1).some(isBooked)) continue;
       const cand = seq.slice(0, i).concat(seq.slice(i, j + 1).reverse(), seq.slice(j + 1));
-      if (dist(cand) < dist(seq) - 1e-6 && sim(cand).late <= sim(seq).late) { seq = cand; improved = true; }
+      const sc = sim(cand), ss = sim(seq);
+      if (dist(cand) + sc.off * 0.4 < dist(seq) + ss.off * 0.4 - 1e-6 && sc.late <= ss.late) { seq = cand; improved = true; }
     }
   }
   return { seq, ...sim(seq) };
@@ -952,8 +958,47 @@ function autoCheck() {
     autoSig[d] = sig;
     if (!autoOn() || !dayStops(d).length) return;
     clearTimeout(autoT[d]);
-    autoT[d] = setTimeout(() => { if (autoOn() && dayStops(d).length) optimizeDay(d, S.settings.autoMode || 'foot', true).catch(() => {}); }, 700);
+    autoT[d] = setTimeout(async () => {
+      if (!autoOn() || !dayStops(d).length) return;
+      if (aiOn() && dayStops(d).some(p => !p.dwell)) await aiDay(d, true); // new stops: ask how long they take first
+      optimizeDay(d, S.settings.autoMode || 'foot', true).catch(() => {});
+    }, 700);
   });
+}
+/* ---------- AI helper (Gemini through /api/ai; the key never reaches the browser) ----------
+   It does not choose the order. It tells the planner how long each stop takes and what part of the day suits it,
+   and the route planner above does the rest. */
+let aiReady = false;
+const aiOn = () => aiReady && !!user && S.settings.ai !== false;
+fetch('api/ai').then(r => r.json()).then(j => { aiReady = !!(j && j.ok); if (aiReady && tab === 'plan') rerender(); }).catch(() => {});
+async function aiDay(day, quiet) {
+  const stops = dayStops(day); if (!stops.length || !sb) return false;
+  const slim = p => ({ id: p.id, name: p.name, kind: p.cat || '', address: p.address || '', booked: !!p.booked, time: p.time && p.booked ? p.time : '' });
+  try {
+    const { data } = await sb.auth.getSession(); const tok = data.session?.access_token; if (!tok) return false;
+    if (!quiet) toast('Asking the AI helper…');
+    const r = await fetch('api/ai', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
+      body: JSON.stringify({ date: day, start: (S.dayStart || {})[day] || '', hotel: S.hotel ? `${S.hotel.name}, ${S.hotel.address || ''}` : '', stops: stops.map(slim), wishlist: S.places.filter(p => !p.day && !p.done).slice(0, 20).map(slim) }) });
+    if (!r.ok) { if (!quiet) toast(r.status === 429 ? 'The AI helper is at its free limit. Try again in a bit.' : 'The AI helper is not available right now'); return false; }
+    const j = await r.json();
+    (j.stops || []).forEach(s => { const p = S.places.find(x => x.id === s.id); if (p) { p.dwell = s.minutes; p.best = s.best; p.aiNote = s.note || ''; } });
+    stops.forEach(p => { if (!p.dwell) p.dwell = isBooked(p) ? DWELL_BOOKED : DWELL; }); // never ask twice for the same stop
+    if (!S.dayTips) S.dayTips = {};
+    S.dayTips[day] = { tip: j.tip || '', add: (j.add || []).filter(id => S.places.some(p => p.id === id && !p.day)) };
+    autoSig[day] = daySig(day); save();
+    return true;
+  } catch (e) { if (!quiet) toast('The AI helper is not available right now'); return false; }
+}
+function aiCard(day) {
+  if (!aiOn()) return null;
+  const t = (S.dayTips || {})[day], stops = dayStops(day);
+  const sugg = t ? t.add.map(id => S.places.find(p => p.id === id && !p.day)).filter(Boolean) : [];
+  const kids = [el('div', { class: 'h-row' }, el('b', {}, ic('sparkle'), ' AI helper'),
+    stops.length ? el('button', { type: 'button', class: 'link', onclick: async () => { stops.forEach(p => { delete p.dwell; }); if (await aiDay(day)) optimizeDay(day, S.settings.autoMode || 'foot', true); } }, t ? 'Ask again' : 'Plan this day') : null)];
+  if (t && t.tip) kids.push(el('p', { class: 'sub' }, t.tip));
+  else if (!t) kids.push(el('p', { class: 'sub' }, stops.length ? 'Estimates how long each stop takes and the best time of day for it, then your route is planned around that.' : 'Add a few places and the helper works out how long each one takes.'));
+  if (sugg.length) kids.push(el('div', { class: 'chips' }, sugg.map(p => el('button', { type: 'button', class: 'chip', onclick: () => { p.day = day; S.places.push(S.places.splice(S.places.indexOf(p), 1)[0]); save(); rerender(); toast(`Added ${p.name}`); } }, ic('plus'), p.name))));
+  return el('div', { class: 'card aicard' }, kids);
 }
 /* ---------- hotel breaks ---------- */
 function addBreak(day) {
