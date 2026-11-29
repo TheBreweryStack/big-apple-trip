@@ -33,6 +33,15 @@ A free, no-build web app for planning a New York trip and using it on the street
 - **Uber**: no key. Uber no longer gives out its price estimate API to most developers, so the app shows a rough fare range and opens the Uber app for the real price.
 - **Subway times**: no free transit routing API covers this well, so the app opens directions in a maps app.
 
+## Google Maps (optional)
+With a Google Maps key the app uses Google for the map, search autofill and travel times (walking, driving with live traffic, and transit). Without a key, or if Google refuses a request, each part falls back to the free service above on its own.
+
+1. In Google Cloud, enable these three APIs for the key: **Map Tiles API**, **Places API (New)**, **Routes API**.
+2. Restrict the key: Application restriction "Websites" with your site's address (for example `https://travelapp-puce-nu.vercel.app/*`), and API restriction to the three APIs above. The key is a browser key, so visitors can see it; the restriction is what protects it.
+3. On Vercel: Project, Settings, Environment Variables, add `GOOGLE_MAPS_API_KEY`, then redeploy. The app reads it from `/api/env`. On another host, put the key in `config.js` as `googleKey`.
+
+Google bills per request after a free monthly allowance per API. "Best order" and "Nearby" keep using the free services.
+
 ## Limits worth knowing
 - Data is saved only in the browser on that device. Use Export backup to move it.
 - Web pages cannot run in the background on phones, so nearby alerts need the page open (screen can be locked on Android Chrome for a while; iOS pauses it).

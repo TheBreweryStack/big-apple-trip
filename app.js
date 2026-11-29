@@ -1,5 +1,6 @@
-/* Big Apple Trip: a no-build, no-key trip planner for New York.
+/* Big Apple Trip: a no-build trip planner for New York that works without any key.
    Map: Leaflet + OpenStreetMap tiles. Search: Nominatim. Routes: OSRM (routing.openstreetmap.de).
+   With a Google Maps key, the map, search autofill and travel times come from Google instead (see below).
    Nearby: Overpass API. Photos: Wikipedia. Events: Ticketmaster Discovery API (free key, optional).
    All trip data lives in localStorage on this device. */
 (() => {
@@ -161,17 +162,111 @@ let toastT;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), 2600); }
 async function getJSON(url, opts) { const r = await fetch(url, opts); if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); }
 
+/* ---------- Google Maps Platform (optional) ----------
+   With a key (GOOGLE_MAPS_API_KEY on the host, served by /api/env, or googleKey in config.js) the app uses Google for
+   the map (Map Tiles API), search autofill (Places API (New)) and travel times (Routes API: walking, driving with live
+   traffic, transit). Each part falls back to the free service on its own if Google refuses or cannot be reached. */
+const G = { key: '', tiles: true, places: true, routes: true, sessions: {}, token: null };
+const gOn = f => !!G.key && G[f];
+async function gFetch(url, { body, mask, signal } = {}) {
+  const r = await fetch(url, { method: body ? 'POST' : 'GET', signal, body: body ? JSON.stringify(body) : undefined,
+    headers: { 'X-Goog-Api-Key': G.key, ...(body ? { 'Content-Type': 'application/json' } : {}), ...(mask ? { 'X-Goog-FieldMask': mask } : {}) } });
+  if (!r.ok) { const e = new Error(`HTTP ${r.status}`); e.status = r.status; throw e; }
+  return r.json();
+}
+// a refused key or a disabled API will not start working mid-visit: switch that part to the free service
+const gFail = (f, e) => { if (e && [400, 401, 403].includes(e.status)) { G[f] = false; console.warn(`Google ${f} unavailable (${e.message}), using the free service`); } };
+const gLL = p => ({ latitude: p.lat, longitude: p.lon });
+function decodePoly(str) {
+  const out = []; let i = 0, lat = 0, lon = 0;
+  const next = () => { let r = 0, s = 0, b; do { b = str.charCodeAt(i++) - 63; r |= (b & 31) << s; s += 5; } while (b >= 32); return r & 1 ? ~(r >> 1) : r >> 1; };
+  while (i < str.length) { lat += next(); lon += next(); out.push([lon / 1e5, lat / 1e5]); }
+  return out;
+}
+const G_NIGHT = [
+  { elementType: 'geometry', stylers: [{ color: '#1d2230' }] }, { elementType: 'labels.text.stroke', stylers: [{ color: '#1d2230' }] },
+  { elementType: 'labels.text.fill', stylers: [{ color: '#8f97aa' }] },
+  { featureType: 'poi', elementType: 'geometry', stylers: [{ color: '#232a3a' }] }, { featureType: 'poi.park', elementType: 'geometry', stylers: [{ color: '#1b3330' }] },
+  { featureType: 'road', elementType: 'geometry', stylers: [{ color: '#333b4f' }] }, { featureType: 'road', elementType: 'geometry.stroke', stylers: [{ color: '#1d2230' }] },
+  { featureType: 'road.highway', elementType: 'geometry', stylers: [{ color: '#4a5470' }] },
+  { featureType: 'transit', elementType: 'geometry', stylers: [{ color: '#2a3145' }] }, { featureType: 'water', elementType: 'geometry', stylers: [{ color: '#0f1724' }] }
+];
+async function gTileSession(dark) {
+  const k = dark ? 'dark' : 'light';
+  if (!G.sessions[k]) {
+    const j = await gFetch(`https://tile.googleapis.com/v1/createSession?key=${encodeURIComponent(G.key)}`,
+      { body: { mapType: 'roadmap', language: 'en-US', region: 'US', scale: 'scaleFactor2x', highDpi: true, ...(dark ? { styles: G_NIGHT } : {}) } });
+    if (!j.session) throw new Error('no session');
+    G.sessions[k] = j.session;
+  }
+  return G.sessions[k];
+}
+function gCat(types = []) {
+  const t = types.join(' ');
+  if (/lodging|hotel/.test(t)) return 'hotel';
+  if (/museum|art_gallery|theater/.test(t)) return 'museum';
+  if (/park|garden/.test(t)) return 'park';
+  if (/cafe|coffee/.test(t)) return 'cafe';
+  if (/\bbar\b|pub|night_club/.test(t)) return 'bar';
+  if (/restaurant|food|bakery|meal/.test(t)) return 'restaurant';
+  if (/store|shopping|market/.test(t)) return 'shop';
+  if (/stadium|event|concert/.test(t)) return 'event';
+  if (/tourist_attraction|landmark|monument|historical/.test(t)) return 'attraction';
+  return '';
+}
+async function gSuggest(q, c, lodging, signal) {
+  G.token = G.token || (crypto.randomUUID ? crypto.randomUUID() : uid() + uid());
+  const j = await gFetch('https://places.googleapis.com/v1/places:autocomplete', { signal, body: {
+    input: q, sessionToken: G.token, includedRegionCodes: ['us'], languageCode: 'en',
+    locationBias: { circle: { center: gLL(c), radius: 30000 } }, ...(lodging ? { includedPrimaryTypes: ['lodging'] } : {}) } });
+  return (j.suggestions || []).map(s => s.placePrediction).filter(Boolean).map(p => ({
+    gid: p.placeId, name: p.structuredFormat?.mainText?.text || p.text?.text || q,
+    address: (p.structuredFormat?.secondaryText?.text || '').replace(/,? ?(USA|United States)$/, ''), cat: gCat(p.types) })).filter(r => r.gid);
+}
+// Google suggestions come without a position; fetch it when the person picks one (this also closes the billing session)
+async function ready(r) {
+  if (r.lat != null) return r;
+  try {
+    const j = await gFetch(`https://places.googleapis.com/v1/places/${encodeURIComponent(r.gid)}${G.token ? `?sessionToken=${G.token}` : ''}`, { mask: 'location,formattedAddress' });
+    G.token = null;
+    if (!j.location) throw new Error('no location');
+    r.lat = j.location.latitude; r.lon = j.location.longitude;
+    return r;
+  } catch (e) { gFail('places', e); toast('Could not load that place. Try again.'); return null; }
+}
+async function gRoute(profile, from, to) {
+  const mode = { foot: 'WALK', car: 'DRIVE', transit: 'TRANSIT' }[profile];
+  const j = await gFetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+    body: { origin: { location: { latLng: gLL(from) } }, destination: { location: { latLng: gLL(to) } }, travelMode: mode, languageCode: 'en-US',
+      ...(mode === 'DRIVE' ? { routingPreference: 'TRAFFIC_AWARE' } : {}) },
+    mask: 'routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline' + (mode === 'TRANSIT' ? ',routes.legs.steps.transitDetails.transitLine.nameShort,routes.legs.steps.transitDetails.transitLine.name' : '') });
+  const r = j.routes && j.routes[0];
+  if (!r || !r.duration) return null;
+  const lines = [];
+  (r.legs || []).forEach(l => (l.steps || []).forEach(s => { const t = s.transitDetails?.transitLine; const n = t && (t.nameShort || t.name); if (n && !lines.includes(n)) lines.push(n); }));
+  return { dur: parseFloat(r.duration), dist: r.distanceMeters || 0, geo: r.polyline?.encodedPolyline ? { type: 'LineString', coordinates: decodePoly(r.polyline.encodedPolyline) } : null, est: false, live: true, lines };
+}
+
 /* ---------- map ---------- */
 const map = L.map('map', { zoomControl: false, attributionControl: true }).setView([NYC.lat, NYC.lon], 13);
 // Basemap: CARTO's clean OpenStreetMap styles (free, no key), light or dark to match the phone.
 // If those tiles cannot load, fall back to the standard OpenStreetMap tiles.
 const OSM_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
 const darkMQ = matchMedia('(prefers-color-scheme: dark)');
-let baseLayer = null, osmFallback = false;
-function setBase() {
+let baseLayer = null, osmFallback = false, baseSeq = 0;
+async function setBase() {
+  const seq = ++baseSeq, dark = darkMQ.matches;
+  let gs = null;
+  if (gOn('tiles')) { try { gs = await gTileSession(dark); } catch (e) { G.tiles = false; console.warn(`Google map unavailable (${e.message}), using the free map`); } }
+  if (seq !== baseSeq) return; // a newer call is already drawing
   if (baseLayer) baseLayer.remove();
-  $('#map').classList.toggle('osm-fallback', osmFallback);
-  if (osmFallback) baseLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, subdomains: 'abc', attribution: OSM_ATTR });
+  $('#map').classList.toggle('osm-fallback', osmFallback && !gs);
+  if (gs) {
+    let ok = 0, bad = 0;
+    baseLayer = L.tileLayer(`https://tile.googleapis.com/v1/2dtiles/{z}/{x}/{y}?session=${gs}&key=${encodeURIComponent(G.key)}`, { maxZoom: 21, attribution: '<b>Google</b> · Map data &copy; Google' });
+    baseLayer.on('tileload', () => ok++).on('tileerror', () => { if (++bad >= 4 && !ok && navigator.onLine) { G.tiles = false; setBase(); } });
+  }
+  else if (osmFallback) baseLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, subdomains: 'abc', attribution: OSM_ATTR });
   else {
     let ok = 0, bad = 0;
     baseLayer = L.tileLayer(`https://{s}.basemaps.cartocdn.com/${darkMQ.matches ? 'dark_all' : 'rastertiles/voyager'}/{z}/{x}/{y}{r}.png`, { maxZoom: 20, subdomains: 'abcd', attribution: `${OSM_ATTR} &copy; <a href="https://carto.com/attributions">CARTO</a>` });
@@ -675,6 +770,10 @@ let suggestCtl = null;
 async function suggest(q, extra = {}) {
   suggestCtl?.abort(); suggestCtl = new AbortController();
   const c = hotelPt() || NYC;
+  if (gOn('places')) {
+    try { return await gSuggest(q, c, extra.osm_tag === 'tourism', suggestCtl.signal); }
+    catch (e) { if (e.name === 'AbortError') throw e; gFail('places', e); }
+  }
   const u = new URLSearchParams({ q, limit: '8', lat: c.lat, lon: c.lon, bbox: '-74.27,40.48,-73.68,40.93', lang: 'en', ...extra });
   const j = await getJSON(`https://photon.komoot.io/api/?${u}`, { signal: suggestCtl.signal });
   return (j.features || []).map(f => {
@@ -688,12 +787,12 @@ function resultList(items, title) {
   const o = origin();
   return el('div', { class: 'group' }, el('h3', {}, title), el('div', { class: 'list' }, items.map(r => {
     const [i, g] = look(r.cat);
-    const on = S.places.some(p => p.type !== 'break' && (p.name === r.name ? haversine(p, r) < 60 : haversine(p, r) < 8));
+    const on = S.places.some(p => p.type !== 'break' && (r.lat == null ? p.name === r.name : p.name === r.name ? haversine(p, r) < 60 : haversine(p, r) < 8));
     return el('div', { class: 'row' },
       el('span', { class: 'tile', style: `--g:${g}` }, ic(i)),
-      el('button', { type: 'button', class: 'txt', style: 'border:0;background:none;text-align:left;padding:0', onclick: () => focus([r.lat, r.lon], 16) },
-        el('b', {}, r.name), el('span', {}, [r.address, o ? fmtDist(haversine(o, r)) : ''].filter(Boolean).join(' · '))),
-      el('button', { type: 'button', class: 'add' + (on ? ' on' : ''), 'aria-label': on ? 'On your list' : 'Add', onclick: e => { if (on) return toast('Already on your list'); const b = e.currentTarget; chooseDay(r, () => { b.classList.add('on'); b.replaceChildren(ic('check')); }); } }, ic(on ? 'check' : 'plus')));
+      el('button', { type: 'button', class: 'txt', style: 'border:0;background:none;text-align:left;padding:0', onclick: async () => { if (await ready(r)) focus([r.lat, r.lon], 16); } },
+        el('b', {}, r.name), el('span', {}, [r.address, o && r.lat != null ? fmtDist(haversine(o, r)) : ''].filter(Boolean).join(' · '))),
+      el('button', { type: 'button', class: 'add' + (on ? ' on' : ''), 'aria-label': on ? 'On your list' : 'Add', onclick: async e => { if (on) return toast('Already on your list'); const b = e.currentTarget; if (!(await ready(r))) return; chooseDay(r, () => { b.classList.add('on'); b.replaceChildren(ic('check')); }); } }, ic(on ? 'check' : 'plus')));
   })));
 }
 async function searchPlaces(q) {
@@ -716,9 +815,15 @@ function addPlace(r, day) {
 
 /* ---------- DETAIL ---------- */
 async function route(profile, from, to) {
-  const k = `${profile}|${from.lat.toFixed(4)},${from.lon.toFixed(4)}|${to.lat.toFixed(5)},${to.lon.toFixed(5)}`;
+  // with Google the answer includes live traffic, so it is only reused for ten minutes
+  const k = `${profile}|${from.lat.toFixed(4)},${from.lon.toFixed(4)}|${to.lat.toFixed(5)},${to.lon.toFixed(5)}|${gOn('routes') ? Math.floor(Date.now() / 6e5) : ''}`;
   if (routeCache.has(k)) return routeCache.get(k);
   const pr = (async () => {
+    if (gOn('routes')) {
+      try { const g = await gRoute(profile, from, to); if (g || profile === 'transit') return g; }
+      catch (e) { gFail('routes', e); }
+    }
+    if (profile === 'transit') return null; // the free services have no transit times
     try {
       const j = await getJSON(`${API.route(profile)}${from.lon},${from.lat};${to.lon},${to.lat}?overview=full&geometries=geojson`);
       const r = j.routes && j.routes[0]; if (!r) throw new Error('no route');
@@ -795,19 +900,20 @@ async function openDetail(id, refresh) {
   drawPlaces();
   if (!o) { if (!refresh) focus([p.lat, p.lon], 16); return; }
   modes.replaceChildren(el('div', { class: 'spin' }, 'Working out travel times…'));
-  const [walk, drive] = await Promise.all([route('foot', o, p), route('car', o, p)]);
+  const [walk, drive, transit] = await Promise.all([route('foot', o, p), route('car', o, p), gOn('routes') ? route('transit', o, p) : null]);
   if (selectedId !== id) return;
   const uber = uberEstimate(drive);
   const card = (key, icon, k, v, x) => el('button', { type: 'button', class: 'mode' + (selectedMode === key ? ' sel' : ''), onclick: () => { selectedMode = key; openDetail(id, true); } },
     el('span', { class: 'k' }, ic(icon), k), el('span', { class: 'v' }, v), el('span', { class: 'x' }, x));
   modes.replaceChildren(
     card('walk', 'walk', 'Walk', fmtDur(walk.dur), fmtDist(walk.dist) + (walk.est ? ' · estimate' : '')),
-    card('drive', 'car', 'Drive', fmtDur(drive.dur), fmtDist(drive.dist) + ' · no traffic'),
+    card('drive', 'car', 'Drive', fmtDur(drive.dur), fmtDist(drive.dist) + (drive.live ? ' · traffic now' : drive.est ? ' · estimate' : ' · no traffic')),
+    transit ? card('transit', 'train', 'Transit', fmtDur(transit.dur), transit.lines.length ? transit.lines.slice(0, 4).join(' · ') : 'Subway or bus') : null,
     card('uber', 'taxi', 'Uber', fmtDur(uber.dur), `About $${uber.lo}–${uber.hi}`),
-    card('line', 'nav', 'Straight line', fmtDist(haversine(o, p)), 'As the crow flies'));
+    transit ? null : card('line', 'nav', 'Straight line', fmtDist(haversine(o, p)), 'As the crow flies'));
   layers.route.clearLayers();
-  const geo = selectedMode === 'walk' ? walk.geo : selectedMode === 'line' ? null : drive.geo;
-  if (geo) L.geoJSON(geo, { style: { color: selectedMode === 'walk' ? '#1e7bff' : '#ff5a36', weight: 6, opacity: .9, dashArray: selectedMode === 'walk' ? '1 10' : null, lineCap: 'round' } }).addTo(layers.route);
+  const geo = selectedMode === 'walk' ? walk.geo : selectedMode === 'line' ? null : selectedMode === 'transit' && transit ? transit.geo : drive.geo;
+  if (geo) L.geoJSON(geo, { style: { color: selectedMode === 'walk' ? '#1e7bff' : selectedMode === 'transit' && transit ? '#7a3cff' : '#ff5a36', weight: 6, opacity: .9, dashArray: selectedMode === 'walk' ? '1 10' : null, lineCap: 'round' } }).addTo(layers.route);
   else L.polyline([[o.lat, o.lon], [p.lat, p.lon]], { color: '#6b7080', weight: 3, dashArray: '4 8' }).addTo(layers.route);
   if (!refresh) fit([[o.lat, o.lon], [p.lat, p.lon]], 16);
 }
@@ -1083,7 +1189,7 @@ function renderMe() {
     ht = setTimeout(async () => {
       try {
         const res = (await suggest(q, { osm_tag: 'tourism' })).slice(0, 5);
-        sug.replaceChildren(...res.map(r => el('button', { type: 'button', class: 'row', onclick: () => { picked = r; hn.value = r.name; ha.value = r.address; sug.hidden = true; } },
+        sug.replaceChildren(...res.map(r => el('button', { type: 'button', class: 'row', onclick: async () => { hn.value = r.name; ha.value = r.address; sug.hidden = true; if (await ready(r)) picked = r; } },
           el('span', { class: 'tile', style: `--g:${look('hotel')[1]}` }, ic('bed')), el('span', { class: 'txt' }, el('b', {}, r.name), el('span', {}, r.address)))));
         sug.hidden = !res.length;
       } catch (e) { sug.hidden = true; }
@@ -1288,6 +1394,20 @@ function loadSample() {
 }
 
 /* ---------- boot ---------- */
+(async function loadGoogle() {
+  const use = k => { if (k === G.key) return; Object.assign(G, { key: k, tiles: true, places: true, routes: true, sessions: {}, token: null }); routeCache.clear(); setBase(); };
+  const fixed = (window.BIGAPPLE_CONFIG || {}).googleKey;
+  if (fixed) return use(fixed);
+  let cached = ''; try { cached = localStorage.getItem('bigapple.gkey') || ''; } catch (e) {}
+  if (cached) use(cached); // start with the key from the last visit, then check it is still current
+  try {
+    const r = await fetch('api/env', { headers: { Accept: 'application/json' } });
+    if (!r.ok || !/json/.test(r.headers.get('content-type') || '')) return;
+    const k = (await r.json()).googleKey || '';
+    try { k ? localStorage.setItem('bigapple.gkey', k) : localStorage.removeItem('bigapple.gkey'); } catch (e) {}
+    use(k);
+  } catch (e) {}
+})();
 setSnap(DESKTOP() ? 'mid' : 'mid', false);
 go('today');
 drawFriends();
