@@ -137,7 +137,11 @@ function haversine(a, b) {
   return 2 * R * Math.asin(Math.sqrt(x));
 }
 const USES_MI = /-(US|GB|LR|MM)$/i.test(navigator.language || '');
-function fmtDist(m) { if (!USES_MI) return m < 1000 ? `${Math.max(10, Math.round(m / 10) * 10)} m` : `${m < 10000 ? (m / 1000).toFixed(1) : Math.round(m / 1000)} km`; const mi = m / 1609.34; if (mi < 0.1) return `${Math.round(m * 3.281)} ft`; return `${mi < 10 ? mi.toFixed(1) : Math.round(mi)} mi`; }
+// Units and home time zone come from the profile ("Where are you from?"); until answered, guess from the browser.
+const distUnit = () => S.settings.dist || (USES_MI ? 'mi' : 'km');
+const tempUnit = () => S.settings.temp || (/-(US|BS|KY|LR|PW|FM|MH)$/i.test(navigator.language || '') ? 'F' : 'C');
+const DEVICE_TZ = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { return ''; } })();
+function fmtDist(m) { if (distUnit() === 'km') return m < 1000 ? `${Math.max(10, Math.round(m / 10) * 10)} m` : `${m < 10000 ? (m / 1000).toFixed(1) : Math.round(m / 1000)} km`; const mi = m / 1609.34; if (mi < 0.1) return `${Math.round(m * 3.281)} ft`; return `${mi < 10 ? mi.toFixed(1) : Math.round(mi)} mi`; }
 function fmtDur(s) { const m = Math.max(1, Math.round(s / 60)); if (m < 60) return `${m} min`; return `${Math.floor(m / 60)} h ${m % 60 ? (m % 60) + ' min' : ''}`.trim(); }
 const walkSecs = m => m * GRID / WALK;
 function ago(t) { const m = Math.round((Date.now() - t) / 60000); if (m < 1) return 'just now'; if (m < 60) return `${m} min ago`; const h = Math.round(m / 60); return h < 24 ? `${h} h ago` : `${Math.round(h / 24)} days ago`; }
@@ -492,7 +496,51 @@ const WX = { 0: ['Clear', '☀️'], 1: ['Mostly clear', '🌤️'], 2: ['Partly
   71: ['Light snow', '🌨️'], 73: ['Snow', '🌨️'], 75: ['Heavy snow', '❄️'], 77: ['Snow', '🌨️'], 80: ['Showers', '🌦️'], 81: ['Showers', '🌦️'], 82: ['Heavy showers', '⛈️'],
   85: ['Snow showers', '🌨️'], 86: ['Snow showers', '🌨️'], 95: ['Thunderstorm', '⛈️'], 96: ['Thunderstorm', '⛈️'], 99: ['Thunderstorm', '⛈️'] };
 const wxCache = new Map();
-const USES_F = /-(US|BS|KY|LR|PW|FM|MH)$/i.test(navigator.language || '');
+const COUNTRIES = 'CA US GB AU NZ IE FR DE ES IT PT NL BE CH AT SE NO DK FI PL CZ GR TR IL AE SA EG ZA NG KE MA IN PK BD LK CN JP KR TH VN MY SG ID PH HK TW MX BR AR CL CO PE JM TT DO'.split(' ');
+const countryName = c => { try { return new Intl.DisplayNames(undefined, { type: 'region' }).of(c); } catch (e) { return c; } };
+const unitsFor = c => ({ dist: c === 'US' || c === 'GB' ? 'mi' : 'km', temp: c === 'US' ? 'F' : 'C' });
+function countrySelect(value) {
+  const guess = ((navigator.language || '').split('-')[1] || '').toUpperCase();
+  const cur = value || (COUNTRIES.includes(guess) ? guess : '');
+  const opts = COUNTRIES.map(c => [c, countryName(c)]).sort((x, y) => x[1].localeCompare(y[1]));
+  return el('select', { 'aria-label': 'Country' }, el('option', { value: '', disabled: true, selected: !cur }, 'Choose your country'),
+    opts.map(([c, n]) => el('option', { value: c, selected: c === cur }, n)), el('option', { value: 'XX', selected: cur === 'XX' }, 'Somewhere else'));
+}
+function tzSelect(value) {
+  let zones = []; try { zones = Intl.supportedValuesOf('timeZone'); } catch (e) { /* older browsers */ }
+  const cur = value || DEVICE_TZ;
+  if (cur && !zones.includes(cur)) zones = [cur, ...zones];
+  return el('select', { 'aria-label': 'Time zone' }, zones.map(z => el('option', { value: z, selected: z === cur }, z.replace(/_/g, ' '))));
+}
+function saveHome(country, tz, units) {
+  Object.assign(S.settings, { country, tz: tz || DEVICE_TZ }, units || unitsFor(country));
+  save(); wxCache.clear();
+}
+// shown on Home until answered
+function homeCard() {
+  const c = countrySelect(''), z = tzSelect('');
+  return el('form', { class: 'card form', onsubmit: e => { e.preventDefault(); if (!c.value) { toast('Choose your country'); return; } saveHome(c.value, z.value); toast(`Set to ${distUnit()} and °${tempUnit()}`); rerender(); } },
+    el('h3', { class: 'sec' }, 'Where are you from?'),
+    el('p', { class: 'sub' }, 'So distances, temperatures and times show the way you are used to. You can change this in Trip.'),
+    el('label', { class: 'field' }, 'Country', c), el('label', { class: 'field' }, 'Home time zone', z),
+    el('button', { type: 'submit', class: 'btn primary block' }, 'Save'));
+}
+// Trip tab: the same answers, plus manual unit switches
+function regionCard() {
+  const c = countrySelect(S.settings.country), z = tzSelect(S.settings.tz);
+  c.addEventListener('change', () => { saveHome(c.value, z.value); toast(`Set to ${distUnit()} and °${tempUnit()}`); rerender(); });
+  z.addEventListener('change', () => { S.settings.tz = z.value; save(); toast('Time zone saved'); });
+  const seg = (k, opts) => el('div', { class: 'seg two-seg' }, opts.map(([v, l]) => el('button', { type: 'button', 'aria-pressed': String((k === 'dist' ? distUnit() : tempUnit()) === v), onclick: () => { S.settings[k] = v; save(); wxCache.clear(); rerender(); } }, l)));
+  return el('div', { class: 'card form' }, el('h3', { class: 'sec' }, 'Where you are from'),
+    el('label', { class: 'field' }, 'Country', c), el('label', { class: 'field' }, 'Home time zone', z),
+    el('div', { class: 'field' }, 'Distances', seg('dist', [['km', 'Kilometres'], ['mi', 'Miles']])),
+    el('div', { class: 'field' }, 'Temperature', seg('temp', [['C', '°C'], ['F', '°F']])));
+}
+// while travelling in another time zone, show what time it is at home
+function homeTime() {
+  const tz = S.settings.tz; if (!tz || !DEVICE_TZ || tz === DEVICE_TZ) return null;
+  try { return `Home time ${new Date().toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZone: tz })}`; } catch (e) { return null; }
+}
 function weatherCard(pt, title) {
   const card = el('div', { class: 'wx' });
   if (!pt) {
@@ -500,9 +548,9 @@ function weatherCard(pt, title) {
       el('button', { type: 'button', class: 'btn primary', onclick: () => { if (watchId == null) startLocation(); } }, ic('locate'), 'Turn on'));
     return card;
   }
-  const key = `${pt.lat.toFixed(2)},${pt.lon.toFixed(2)}`, hit = wxCache.get(key);
+  const key = `${pt.lat.toFixed(2)},${pt.lon.toFixed(2)},${tempUnit()}`, hit = wxCache.get(key);
   const fill = j => {
-    const c = j.current, d = j.daily, [label, icon] = WX[c.weather_code] || ['Weather', '🌡️'], u = USES_F ? '°F' : '°C';
+    const c = j.current, d = j.daily, [label, icon] = WX[c.weather_code] || ['Weather', '🌡️'], u = tempUnit() === 'F' ? '°F' : '°C';
     const rain = d.precipitation_probability_max?.[0];
     card.replaceChildren(el('div', { class: 'wx-ic' }, icon),
       el('div', { class: 'wx-t' }, el('b', {}, title), el('span', {}, [label, `feels like ${Math.round(c.apparent_temperature)}${u}`, `high ${Math.round(d.temperature_2m_max[0])}° / low ${Math.round(d.temperature_2m_min[0])}°`, rain != null && rain >= 20 ? `${rain}% chance of rain` : ''].filter(Boolean).join(' · '))),
@@ -510,7 +558,7 @@ function weatherCard(pt, title) {
   };
   if (hit && Date.now() - hit.t < 20 * 60000) { fill(hit.j); return card; }
   card.append(el('div', { class: 'wx-ic' }, '🌡️'), el('div', { class: 'wx-t' }, el('b', {}, title), el('span', {}, 'Checking the weather…')));
-  getJSON(`https://api.open-meteo.com/v1/forecast?latitude=${pt.lat.toFixed(3)}&longitude=${pt.lon.toFixed(3)}&current=temperature_2m,apparent_temperature,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=1&timezone=auto${USES_F ? '&temperature_unit=fahrenheit' : ''}`)
+  getJSON(`https://api.open-meteo.com/v1/forecast?latitude=${pt.lat.toFixed(3)}&longitude=${pt.lon.toFixed(3)}&current=temperature_2m,apparent_temperature,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=1&timezone=auto${tempUnit() === 'F' ? '&temperature_unit=fahrenheit' : ''}`)
     .then(j => { wxCache.set(key, { t: Date.now(), j }); if (card.isConnected) fill(j); }, () => { if (card.isConnected) card.querySelector('.wx-t span').textContent = 'Weather is not available right now.'; });
   return card;
 }
@@ -547,14 +595,15 @@ function renderToday() {
       el('div', { class: 'meta' }, el('span', {}, 'Plan each day, save places for later, and find your way around.')),
       el('button', { type: 'button', class: 'btn hero-btn', onclick: () => go('me', { snap: 'full' }) }, ic('plus'), 'Create a trip plan'));
     const near = el('div', {});
-    box.replaceChildren(hero, weatherCard(mePt(), 'Weather near you'), near,
-      el('button', { type: 'button', class: 'link center', onclick: loadSample }, 'Not sure where to start? Load a sample trip'));
+    box.replaceChildren(...[hero, S.settings.country ? null : homeCard(), weatherCard(mePt(), 'Weather near you'), near,
+      el('button', { type: 'button', class: 'link center', onclick: loadSample }, 'Not sure where to start? Load a sample trip')].filter(Boolean));
     freshNearby(near);
     return;
   }
   const meta = el('div', { class: 'meta' });
   if (days.length) meta.append(el('span', {}, `${shortDate(days[0])} – ${shortDate(days[days.length - 1])} · ${days.length} days`));
   if (S.hotel) meta.append(el('span', {}, S.hotel.name));
+  if (homeTime()) meta.append(el('span', {}, homeTime()));
   hero.append(el('div', { class: 'eyebrow' }, st.label), el('h2', {}, S.trip.name || 'Your trip'), meta);
 
   const planned = realPlaces().filter(p => p.day).length, wish = S.places.filter(p => !p.day && !p.done).length, done = S.places.filter(p => p.done).length;
@@ -562,6 +611,7 @@ function renderToday() {
   hero.append(el('div', { class: 'stats' }, stat(planned, 'Planned'), stat(wish, 'Wishlist'), stat(done, 'Visited')));
 
   const kids = [hero];
+  if (!S.settings.country) kids.push(homeCard());
   if (S.hotel) kids.push(weatherCard(hotelPt(), `Weather at ${S.hotel.name || 'your hotel'}`));
   // up next
   const o = origin();
@@ -1500,7 +1550,7 @@ function renderMe() {
   const share = groupCard();
 
   const alertsOn = el('input', { type: 'checkbox', checked: S.settings.alerts, onchange: e => { S.settings.alerts = e.target.checked; save(); } });
-  const seg = el('div', { class: 'seg' }, [[150, '2 blocks'], [300, '4 blocks'], [500, '6 blocks'], [800, '10 blocks']].map(([m, l]) =>
+  const seg = el('div', { class: 'seg' }, [150, 300, 500, 800].map(m => [m, fmtDist(m)]).map(([m, l]) =>
     el('button', { type: 'button', 'aria-pressed': String(S.settings.radius === m), onclick: () => { S.settings.radius = m; save(); renderMe(); } }, l)));
   const alerts = el('div', { class: 'card form' }, el('h3', { class: 'sec' }, 'Nearby alerts'),
     el('label', { class: 'switch' }, 'Tell me when I am near a saved place', alertsOn),
@@ -1517,7 +1567,8 @@ function renderMe() {
   const reset = el('button', { type: 'button', class: 'btn danger', onclick: e => {
     const b = e.currentTarget;
     if (!b.dataset.armed) { b.dataset.armed = '1'; b.textContent = 'Tap again to clear'; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = 'Clear all'; } }, 3000); return; }
-    S = blank(); if (user) S.owner = user.id; save(); go('today'); drawPlaces(); toast('Cleared');
+    const keep = (({ country, tz, dist, temp }) => ({ country, tz, dist, temp }))(S.settings);
+    S = blank(); Object.assign(S.settings, JSON.parse(JSON.stringify(keep))); if (user) S.owner = user.id; save(); go('today'); drawPlaces(); toast('Cleared');
   } }, 'Clear all');
   const data = el('div', { class: 'card form' }, el('h3', { class: 'sec' }, 'Your data'),
     el('p', { class: 'sub' }, 'Everything is saved on this device only.'),
@@ -1525,7 +1576,7 @@ function renderMe() {
       el('label', { class: 'btn filebtn' }, ic('upload'), 'Import', importIn)),
     el('div', { class: 'two' }, el('button', { type: 'button', class: 'btn', onclick: loadSample }, ic('sparkle'), 'Sample trip'), reset));
 
-  box.replaceChildren(el('h2', { class: 'title' }, 'Your trip'), accountCard(), tripForm, share, alerts, notif, events, data);
+  box.replaceChildren(...[el('h2', { class: 'title' }, 'Your trip'), accountCard(), tripForm, share, regionCard(), alerts, notif, events, data].filter(Boolean));
 }
 function friendList() {
   return el('div', { class: 'list' }, shownFriends().map(fr => el('div', { class: 'row' },
