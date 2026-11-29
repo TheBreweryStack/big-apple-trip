@@ -41,3 +41,13 @@ A free, no-build web app for planning a New York trip and using it on the street
 ## Run it
 Any static host works (Vercel, Netlify, GitHub Pages). Location only works over **https** (or localhost).
 Locally: `python3 -m http.server 8000` in this folder, then open http://localhost:8000.
+
+## Accounts and admin panel (optional)
+Accounts use Supabase (email and password). To turn them on:
+1. Run `supabase/schema.sql` in the Supabase project (SQL editor or migration).
+2. Put the project URL and publishable (anon) key in `config.js`.
+3. In Supabase, Authentication, URL Configuration: set the Site URL to the live site address.
+
+With `config.js` empty the app works without accounts and keeps everything on the device.
+The first account to sign in becomes the admin. Admins see who has an account and how much they have planned
+(not the places themselves), and can make admins, block accounts, or delete a saved trip.

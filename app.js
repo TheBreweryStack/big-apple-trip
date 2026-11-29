@@ -106,7 +106,10 @@ function load() {
   try { const raw = localStorage.getItem(KEY); if (raw) return Object.assign(blank(), JSON.parse(raw)); } catch (e) { /* private mode */ }
   return blank();
 }
-function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Could not save on this device'); } }
+function save(fromCloud) {
+  if (!fromCloud) { S.updated = Date.now(); queueSync(); }
+  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Could not save on this device'); }
+}
 
 /* ---------- helpers ---------- */
 const $ = s => document.querySelector(s);
@@ -282,7 +285,7 @@ function show(screen) {
   body.scrollTop = 0;
 }
 function go(t, opts = {}) {
-  if (t !== 'detail' && t !== 'search') { tab = t; selectedId = null; layers.route.clearLayers(); }
+  if (t !== 'detail' && t !== 'search' && t !== 'admin') { tab = t; selectedId = null; layers.route.clearLayers(); }
   document.querySelectorAll('.tabbar button').forEach(b => b.dataset.tab === tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   if (t !== 'explore') layers.near.clearLayers();
   render(t);
@@ -297,9 +300,9 @@ document.querySelectorAll('.tabbar button').forEach(b => b.addEventListener('cli
   if (b.dataset.tab === 'explore' && !exploreRan) findNearby();
 }));
 $('#searchOpen').addEventListener('click', () => { prevTab = tab; go('search', { snap: 'full' }); setTimeout(() => $('#q')?.focus(), 350); });
-function rerender() { const vis = document.querySelector('.screen:not([hidden])')?.dataset.screen || tab; if (vis === 'detail') openDetail(selectedId, true); else if (vis !== 'search' && vis !== 'explore') render(vis); drawPlaces(); drawFriends(); }
+function rerender() { const vis = document.querySelector('.screen:not([hidden])')?.dataset.screen || tab; if (vis === 'detail') openDetail(selectedId, true); else if (vis !== 'search' && vis !== 'explore' && vis !== 'admin') render(vis); drawPlaces(); drawFriends(); }
 function render(t) {
-  const fn = { today: renderToday, plan: renderPlan, wish: renderWish, explore: renderExplore, me: renderMe, search: renderSearch }[t];
+  const fn = { today: renderToday, plan: renderPlan, wish: renderWish, explore: renderExplore, me: renderMe, search: renderSearch, admin: renderAdmin }[t];
   if (fn) fn();
 }
 
@@ -365,6 +368,7 @@ function renderToday() {
       el('div', { class: 'two' },
         el('button', { type: 'button', class: 'btn primary', onclick: () => go('me', { snap: 'full' }) }, ic('edit'), 'Set up trip'),
         el('button', { type: 'button', class: 'btn', onclick: loadSample }, ic('sparkle'), 'Try a sample')),
+      sb && !user ? el('button', { type: 'button', class: 'btn block', onclick: () => go('me', { snap: 'full' }) }, ic('user'), 'Sign in or create an account') : null,
       el('p', { class: 'sub' }, 'Add your dates and hotel, then search for places. Anything not tied to a day goes on your wishlist, and the app nudges you when you walk past one.'));
     return;
   }
@@ -896,6 +900,169 @@ async function findEvents() {
   } catch (e) { out.replaceChildren(el('p', { class: 'err' }, 'Could not load events. Check that your Ticketmaster key is right.')); }
 }
 
+/* ---------- accounts and sync (Supabase) ---------- */
+// Signed in: the whole trip is saved to the person's own row and follows them across devices.
+// Signed out, or with no backend configured: everything stays on this device, as before.
+const CFG = window.BIGAPPLE_CONFIG || {};
+const sb = (CFG.supabaseUrl && CFG.supabaseKey && window.supabase) ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey) : null;
+let user = null, profile = null, syncT = null, syncMsg = '', lastSynced = 0, recovering = false;
+const hasTrip = s => !!(s && (s.hotel || (s.places && s.places.length) || (s.trip && s.trip.start)));
+function queueSync() {
+  if (!sb || !user || profile?.blocked) return;
+  if (syncT) return; // already scheduled; it sends the latest state when it fires
+  syncT = setTimeout(pushCloud, 1200);
+}
+async function pushCloud() {
+  clearTimeout(syncT); syncT = null;
+  if (!sb || !user) return;
+  S.owner = user.id;
+  const { error } = await sb.from('trip_states').upsert({ user_id: user.id, data: S, updated_at: new Date().toISOString() });
+  if (error) { syncMsg = 'Could not save to your account. Will retry.'; setTimeout(queueSync, 15000); }
+  else { syncMsg = ''; lastSynced = Date.now(); }
+  setSyncLine();
+}
+function setSyncLine() {
+  const n = $('#syncLine'); if (!n) return;
+  n.textContent = syncMsg || (lastSynced ? `Saved to your account ${ago(lastSynced)}` : 'Your trip is saved to your account');
+}
+async function onSignedIn(u) {
+  if (user && user.id === u.id) return;
+  user = u;
+  const pr = await sb.rpc('trip_ensure_profile');
+  profile = pr.data || null;
+  if (profile?.blocked) { toast('This account has been blocked'); await sb.auth.signOut(); return; }
+  const { data: row, error } = await sb.from('trip_states').select('data,updated_at').eq('user_id', u.id).maybeSingle();
+  if (error) { syncMsg = 'Could not reach your account. Changes stay on this phone for now.'; rerender(); return; }
+  const cloud = row && row.data, mine = S.owner === u.id, anon = !S.owner;
+  const useCloud = () => { S = Object.assign(blank(), cloud); S.owner = u.id; save(true); lastSynced = Date.now(); go(tab); fitAll(); };
+  const useLocal = () => { S.owner = u.id; save(); go(tab); };
+  if (hasTrip(cloud)) {
+    if (mine) { if ((cloud.updated || 0) > (S.updated || 0)) useCloud(); else useLocal(); }
+    else if (anon && hasTrip(S)) {
+      actionSheet('You already have a trip in your account', [
+        { icon: 'download', label: 'Use the trip from my account', fn: useCloud },
+        { icon: 'upload', label: 'Replace it with the trip on this phone', fn: useLocal }
+      ]);
+      $('#scrim').onclick = null; // must choose
+      const cancel = $('#actionSheet').lastChild; cancel.textContent = 'Decide later (stay signed out)'; cancel.onclick = () => sb.auth.signOut();
+    } else useCloud();
+  } else if (mine || anon) useLocal();
+  else { S = blank(); S.owner = u.id; save(); go(tab); } // another account's data was on this device
+  rerender();
+}
+function onSignedOut() {
+  if (!user) return;
+  user = null; profile = null; clearTimeout(syncT); syncT = null;
+  S = blank(); save(true); // the trip stays safe in the account; clear this device
+  go('today'); drawPlaces(); drawFriends();
+}
+if (sb) {
+  sb.auth.onAuthStateChange((ev, session) => {
+    // defer: Supabase forbids calling its API from inside this callback
+    setTimeout(() => {
+      if (ev === 'PASSWORD_RECOVERY') { recovering = true; go('me', { snap: 'full' }); }
+      if (session?.user) onSignedIn(session.user); else if (ev === 'SIGNED_OUT') onSignedOut();
+    }, 0);
+  });
+  addEventListener('visibilitychange', () => { if (document.hidden && syncT) pushCloud(); });
+}
+function accountCard() {
+  if (!sb) return null;
+  const f = (label, input) => el('label', { class: 'field' }, label, input);
+  const msg = el('p', { class: 'sub', role: 'status' });
+  const say = (t, bad) => { msg.textContent = t; msg.className = bad ? 'err' : 'sub'; };
+  if (recovering) {
+    const np = el('input', { type: 'password', autocomplete: 'new-password', minlength: '8', required: true, placeholder: 'At least 8 characters' });
+    return el('form', { class: 'card form', onsubmit: async e => {
+      e.preventDefault();
+      const { error } = await sb.auth.updateUser({ password: np.value });
+      if (error) return say(error.message, true);
+      recovering = false; toast('Password changed'); renderMe();
+    } }, el('h3', { class: 'sec' }, 'Choose a new password'), f('New password', np), msg, el('button', { type: 'submit', class: 'btn primary block' }, 'Save password'));
+  }
+  if (user) {
+    return el('div', { class: 'card form' },
+      el('div', { class: 'acct' }, el('span', { class: 'avatar' }, (user.email || '?')[0].toUpperCase()),
+        el('div', { class: 'txt' }, el('b', {}, user.email), el('span', { id: 'syncLine', class: 'sub' }, syncMsg || (lastSynced ? `Saved to your account ${ago(lastSynced)}` : 'Your trip is saved to your account'))),
+        profile?.is_admin ? el('span', { class: 'tag day' }, 'Admin') : null),
+      el('div', { class: profile?.is_admin ? 'two' : '' },
+        profile?.is_admin ? el('button', { type: 'button', class: 'btn primary', onclick: () => { prevTab = 'me'; go('admin', { snap: 'full' }); } }, ic('users'), 'Admin panel') : null,
+        el('button', { type: 'button', class: 'btn block', onclick: async () => { await pushCloud(); await sb.auth.signOut(); toast('Signed out'); } }, 'Sign out')));
+  }
+  let mode = 'in';
+  const email = el('input', { type: 'email', autocomplete: 'email', required: true, placeholder: 'you@example.com', inputmode: 'email' });
+  const pass = el('input', { type: 'password', autocomplete: 'current-password', required: true, minlength: '8', placeholder: 'At least 8 characters' });
+  const submit = el('button', { type: 'submit', class: 'btn primary block' }, 'Sign in');
+  const seg = el('div', { class: 'seg', style: 'grid-template-columns:1fr 1fr' },
+    ...[['in', 'Sign in'], ['up', 'Create account']].map(([m, l]) => el('button', { type: 'button', 'aria-pressed': String(m === 'in'), onclick: e => {
+      mode = m; seg.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b === e.currentTarget)));
+      submit.textContent = l; pass.autocomplete = m === 'in' ? 'current-password' : 'new-password'; forgot.hidden = m !== 'in'; say('');
+    } }, l)));
+  const here = location.origin + location.pathname;
+  const forgot = el('button', { type: 'button', class: 'link', onclick: async () => {
+    if (!email.value) return say('Type your email first, then tap this again.', true);
+    const { error } = await sb.auth.resetPasswordForEmail(email.value.trim(), { redirectTo: here });
+    say(error ? error.message : 'Check your email for a link to reset your password.', !!error);
+  } }, 'Forgot password?');
+  return el('form', { class: 'card form', onsubmit: async e => {
+    e.preventDefault(); submit.disabled = true; say(mode === 'in' ? 'Signing in…' : 'Creating your account…');
+    const creds = { email: email.value.trim(), password: pass.value };
+    const { data, error } = mode === 'in' ? await sb.auth.signInWithPassword(creds) : await sb.auth.signUp({ ...creds, options: { emailRedirectTo: here } });
+    submit.disabled = false;
+    if (error) return say(/invalid login/i.test(error.message) ? 'That email and password do not match.' : error.message, true);
+    if (mode === 'up' && !data.session) return say('Almost there. Check your email and tap the link to confirm your account.');
+    toast(mode === 'in' ? 'Signed in' : 'Account created');
+  } },
+    el('h3', { class: 'sec' }, 'Your account'),
+    el('p', { class: 'sub' }, 'Sign in to save your trip to your account and open it on any phone or computer.'),
+    seg, f('Email', email), f('Password', pass), msg, submit, forgot);
+}
+
+/* ---------- admin panel ---------- */
+async function renderAdmin() {
+  const box = document.querySelector('[data-screen=admin]');
+  const head = el('div', { class: 'h-row' }, el('div', {}, el('h2', { class: 'title' }, 'Admin'), el('p', { class: 'sub' }, 'People using the app')),
+    el('button', { type: 'button', class: 'link', onclick: () => go('me') }, 'Done'));
+  if (!sb || !profile?.is_admin) { box.replaceChildren(head, el('div', { class: 'empty' }, el('p', { class: 'sub' }, 'Only admins can open this page.'))); return; }
+  box.replaceChildren(head, el('div', { class: 'spin' }, 'Loading people…'));
+  const { data, error } = await sb.rpc('trip_admin_users');
+  if (error) { box.replaceChildren(head, el('p', { class: 'err' }, 'Could not load the list. ' + error.message)); return; }
+  const rows = data || [], week = Date.now() - 7 * 864e5;
+  const stat = (n, l) => el('div', { class: 'astat' }, el('b', {}, n), el('span', {}, l));
+  const stats = el('div', { class: 'astats' },
+    stat(rows.length, 'Accounts'),
+    stat(rows.filter(r => new Date(r.last_seen) > week).length, 'Active this week'),
+    stat(rows.filter(r => r.places > 0 || r.trip_start).length, 'With a trip'),
+    stat(rows.reduce((a, r) => a + (r.places || 0), 0), 'Places saved'));
+  const fmtD = d => d ? new Date(d).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
+  let q = '';
+  const list = el('div', { class: 'list' });
+  const draw = () => {
+    const shown = rows.filter(r => (r.email || '').toLowerCase().includes(q));
+    list.replaceChildren(...(shown.length ? shown.map(r => el('button', { type: 'button', class: 'row', onclick: () => adminMenu(r) },
+      el('span', { class: 'tile', style: r.blocked ? '--g:var(--card2)' : r.is_admin ? '--g:var(--ink)' : '' }, (r.email || '?')[0].toUpperCase()),
+      el('span', { class: 'txt' }, el('b', {}, r.email || 'No email'),
+        el('span', {}, [r.blocked ? 'Blocked' : r.is_admin ? 'Admin' : '', `Joined ${fmtD(r.created_at)}`, `${r.places} ${r.places === 1 ? 'place' : 'places'}`, `seen ${ago(new Date(r.last_seen).getTime())}`].filter(Boolean).join(' · '))),
+      r.id === user.id ? el('span', { class: 'tag' }, 'You') : null)) : [el('div', { class: 'row' }, el('span', { class: 'sub' }, 'No one matches that search.'))]));
+  };
+  const search = el('input', { type: 'search', placeholder: 'Search by email', 'aria-label': 'Search people', oninput: e => { q = e.target.value.trim().toLowerCase(); draw(); } });
+  draw();
+  box.replaceChildren(head, stats, el('div', { class: 'searchbox' }, ic('search'), search), list,
+    el('p', { class: 'sub' }, 'You can see who has an account and how much they have planned, but not the places in their trips.'));
+}
+function adminMenu(r) {
+  if (r.id === user.id) return toast('This is you. Ask another admin to change your access.');
+  const act = async (fn, okMsg) => { const { error } = await fn(); toast(error ? error.message : okMsg); if (!error) renderAdmin(); };
+  const confirmFirst = (label, fn) => () => actionSheet(`${label}?`, [{ icon: 'check', label: `Yes, ${label.toLowerCase()}`, fn }]);
+  actionSheet(r.email || 'Account', [
+    r.blocked ? null : { icon: 'star', label: r.is_admin ? 'Remove admin access' : 'Make admin', fn: () => act(() => sb.rpc('trip_admin_set', { target: r.id, make_admin: !r.is_admin, make_blocked: false }), r.is_admin ? 'Admin access removed' : 'Now an admin') },
+    { icon: 'x', label: r.blocked ? 'Unblock' : 'Block this account', fn: r.blocked
+      ? () => act(() => sb.rpc('trip_admin_set', { target: r.id, make_admin: false, make_blocked: false }), 'Unblocked')
+      : confirmFirst('Block this account', () => act(() => sb.rpc('trip_admin_set', { target: r.id, make_admin: false, make_blocked: true }), 'Blocked')) },
+    { icon: 'trash', label: 'Delete their saved trip', fn: confirmFirst('Delete their saved trip', () => act(() => sb.rpc('trip_admin_clear', { target: r.id }), 'Trip deleted')) }
+  ].filter(Boolean));
+}
+
 /* ---------- TRIP / settings ---------- */
 function renderMe() {
   const box = document.querySelector('[data-screen=me]');
@@ -971,7 +1138,7 @@ function renderMe() {
   const reset = el('button', { type: 'button', class: 'btn danger', onclick: e => {
     const b = e.currentTarget;
     if (!b.dataset.armed) { b.dataset.armed = '1'; b.textContent = 'Tap again to clear'; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = 'Clear all'; } }, 3000); return; }
-    S = blank(); save(); go('today'); drawPlaces(); toast('Cleared');
+    S = blank(); if (user) S.owner = user.id; save(); go('today'); drawPlaces(); toast('Cleared');
   } }, 'Clear all');
   const data = el('div', { class: 'card form' }, el('h3', { class: 'sec' }, 'Your data'),
     el('p', { class: 'sub' }, 'Everything is saved on this device only.'),
@@ -979,7 +1146,7 @@ function renderMe() {
       el('label', { class: 'btn filebtn' }, ic('upload'), 'Import', importIn)),
     el('div', { class: 'two' }, el('button', { type: 'button', class: 'btn', onclick: loadSample }, ic('sparkle'), 'Sample trip'), reset));
 
-  box.replaceChildren(el('h2', { class: 'title' }, 'Your trip'), tripForm, share, alerts, events, data);
+  box.replaceChildren(el('h2', { class: 'title' }, 'Your trip'), accountCard(), tripForm, share, alerts, events, data);
 }
 function friendList() {
   return el('div', { class: 'list' }, S.friends.slice().reverse().map(fr => el('div', { class: 'row' },
@@ -1127,6 +1294,6 @@ drawFriends();
 fitAll();
 readFriendFromHash();
 addEventListener('hashchange', readFriendFromHash);
-setInterval(() => { if (tab === 'today') rerender(); }, 60000);
+setInterval(() => { if (tab === 'today') rerender(); setSyncLine(); }, 60000);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
