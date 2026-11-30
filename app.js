@@ -99,7 +99,10 @@ const blank = () => ({
   friends: [],
   settings: { alerts: true, radius: 300, tmKey: '', myName: '' },
   alerted: {},
-  dayStart: {}, // 'YYYY-MM-DD' -> 'HH:MM' the person heads out
+  dayStart: {}, // 'YYYY-MM-DD' -> 'HH:MM' the person heads out (on the first day: reaches the hotel)
+  dayEnd: {},   // 'HH:MM' they must leave by (last day)
+  dayDone: {},  // 'HH:MM' the planner expects the day to finish
+  expenses: [], // { id, day, what, amount, cur, by, among: [names] }
   past: [] // finished trips, newest first
 });
 let S = load();
@@ -420,7 +423,7 @@ function go(t, opts = {}) {
     return;
   }
   if (live) setLive(false);
-  if (t !== 'detail' && t !== 'search' && t !== 'admin') { tab = t; selectedId = null; layers.route.clearLayers(); }
+  if (t !== 'detail' && t !== 'search' && t !== 'admin' && t !== 'budget') { tab = t; selectedId = null; layers.route.clearLayers(); }
   markTab();
   if (t !== 'explore') layers.near.clearLayers();
   render(t);
@@ -435,9 +438,9 @@ document.querySelectorAll('.tabbar button').forEach(b => b.addEventListener('cli
   go(b.dataset.tab);
 }));
 $('#searchOpen').addEventListener('click', () => { prevTab = tab; go('search', { snap: 'full' }); setTimeout(() => $('#q')?.focus(), 350); });
-function rerender() { aiFabSync(); const vis = document.querySelector('.screen:not([hidden])')?.dataset.screen || tab; if (vis === 'detail') openDetail(selectedId, true); else if (vis !== 'search' && vis !== 'explore' && vis !== 'admin') render(vis); drawPlaces(); drawFriends(); }
+function rerender() { aiFabSync(); const vis = document.querySelector('.screen:not([hidden])')?.dataset.screen || tab; if (vis === 'detail') openDetail(selectedId, true); else if (vis !== 'search' && vis !== 'explore' && vis !== 'admin' && vis !== 'budget') render(vis); drawPlaces(); drawFriends(); }
 function render(t) {
-  const fn = { today: renderToday, plan: renderPlan, wish: renderWish, explore: renderExplore, me: renderMe, search: renderSearch, admin: renderAdmin }[t];
+  const fn = { today: renderToday, plan: renderPlan, wish: renderWish, explore: renderExplore, me: renderMe, search: renderSearch, admin: renderAdmin, budget: renderBudget }[t];
   if (fn) fn();
 }
 
@@ -497,8 +500,8 @@ const curTrip = () => !!(S.trip.start || S.hotel || S.places.length);
 function archiveCurrent() {
   if (!curTrip()) return;
   if (!Array.isArray(S.past)) S.past = [];
-  S.past.unshift({ id: Date.now().toString(36), trip: { name: S.trip.name, start: S.trip.start, end: S.trip.end }, hotel: S.hotel, places: S.places, doneAt: isoToday() });
-  S.trip = { name: '', start: '', end: '' }; S.hotel = null; S.places = []; S.alerted = {}; S.dayStart = {}; selDay = null;
+  S.past.unshift({ id: Date.now().toString(36), trip: { name: S.trip.name, start: S.trip.start, end: S.trip.end }, hotel: S.hotel, places: S.places, expenses: S.expenses || [], doneAt: isoToday() });
+  S.trip = { name: '', start: '', end: '' }; S.hotel = null; S.places = []; S.expenses = []; S.alerted = {}; S.dayStart = {}; S.dayEnd = {}; S.dayDone = {}; selDay = null;
 }
 function finishTrip() {
   const name = S.trip.name || 'Your trip';
@@ -518,7 +521,7 @@ function pastList() {
   const open = t => actionSheet(t.trip.name || 'Past trip', [
     { icon: 'calendar', label: curTrip() ? 'Open again (current trip moves to Past trips)' : 'Open again', fn: () => {
       S.past = S.past.filter(x => x !== t); archiveCurrent();
-      S.trip = { ...t.trip, askedOn: isoToday() }; S.hotel = t.hotel; S.places = t.places || []; autoBaseline(); save(); go('today'); drawPlaces(); fitAll(); toast('Trip opened again'); } },
+      S.trip = { ...t.trip, askedOn: isoToday() }; S.hotel = t.hotel; S.places = t.places || []; S.expenses = t.expenses || []; autoBaseline(); save(); go('today'); drawPlaces(); fitAll(); toast('Trip opened again'); } },
     { icon: 'trash', label: 'Delete this trip', fn: () => { (t.places || []).forEach(p => { if (p.file) dropFile(p.file); }); S.past = S.past.filter(x => x !== t); save(); rerender(); toast('Trip deleted'); } }
   ]);
   return el('div', {}, el('h3', { class: 'sec' }, 'Past trips'), el('div', { class: 'list' }, past.map(t => {
@@ -652,6 +655,7 @@ function renderToday() {
   if (completeCard()) kids.push(completeCard());
   if (!S.settings.country) kids.push(homeCard());
   if (S.hotel) kids.push(weatherCard(hotelPt(), `Weather at ${S.hotel.name || 'your hotel'}`));
+  if (budgetHomeCard()) kids.push(budgetHomeCard());
   // up next
   const o = origin();
   const todayStops = st.day ? dayStops(st.day).filter(p => !p.done) : [];
@@ -712,7 +716,7 @@ function renderPlan() {
     el('small', {}, dt(d).toLocaleDateString(undefined, { weekday: 'short' })), el('b', {}, dt(d).getDate()), el('i', {}))));
   const items = dayItems(selDay), stops = dayStops(selDay), H = hotelPt();
   const tl = el('div', { class: 'timeline' });
-  if (H) tl.append(hotelRow('Start at your hotel'));
+  if (H) tl.append(hotelRow(selDay === days[0] ? 'Arrive and start at your hotel' : 'Start at your hotel'));
   let prev = H, n = 0, total = 0;
   items.forEach(p => {
     if (p.type === 'break') {
@@ -727,7 +731,8 @@ function renderPlan() {
     if (prev) { tl.append(leg(prev, p)); total += haversine(prev, p); }
     tl.append(el('button', { type: 'button', class: 'stop' + (p.done ? ' done' : ''), onclick: () => openDetail(p.id) },
       el('div', { class: 'rail' }, el('span', { class: 'num' }, p.done ? '✓' : n)),
-      el('div', { class: 'scard' }, photoEl(p), el('div', {}, p.time ? el('div', { class: 'time' }, fmtTime(p.time), p.booked ? el('span', { class: 'bk' }, p.guests ? `Booked · ${p.guests}` : 'Booked') : null) : p.booked ? el('div', { class: 'time' }, el('span', { class: 'bk' }, 'Booked, no time yet')) : null, el('h4', {}, p.name), el('div', { class: 'sub' }, p.notes || p.aiNote || p.blurb || p.address || ''), p.dwell && aiOn() ? el('div', { class: 'sub stay' }, `About ${fmtDur(p.dwell * 60)} here`) : null))));
+      el('div', { class: 'scard' }, photoEl(p), el('div', {}, p.time ? el('div', { class: 'time' }, fmtTime(p.time), p.booked ? el('span', { class: 'bk' }, p.guests ? `Booked · ${p.guests}` : 'Booked') : null) : p.booked ? el('div', { class: 'time' }, el('span', { class: 'bk' }, 'Booked, no time yet')) : null, el('h4', {}, p.name), el('div', { class: 'sub' }, p.notes || p.aiNote || p.blurb || p.address || ''), p.dwell && aiOn() ? el('div', { class: 'sub stay' }, `About ${fmtDur(p.dwell * 60)} here`) : null,
+        p.time && closedAt(p, selDay, toMin(p.time)) ? el('div', { class: 'sub closed' }, `Looks closed at ${fmtTime(p.time)} (${closedAt(p, selDay, toMin(p.time))})`) : null))));
     prev = p;
   });
   if (H && prev && prev !== H) { tl.append(leg(prev, H)); total += haversine(prev, H); tl.append(hotelRow('Back to your hotel')); }
@@ -736,7 +741,16 @@ function renderPlan() {
     stops.length ? el('span', { class: 'sub', style: 'white-space:nowrap' }, `${fmtDist(total * GRID)} · ${fmtDur(walkSecs(total))} on foot`) : null)];
   const startIn = el('input', { type: 'time', value: (S.dayStart || {})[selDay] || '', 'aria-label': 'Start time', onchange: e => { if (!S.dayStart) S.dayStart = {}; if (e.target.value) S.dayStart[selDay] = e.target.value; else delete S.dayStart[selDay]; save(); if (!autoOn() && stops.length) toast('Tap Best order to plan from this time'); } });
   const autoIn = el('input', { type: 'checkbox', checked: autoOn(), onchange: e => { S.settings.auto = e.target.checked; save(); if (e.target.checked && stops.length) optimizeDay(selDay, S.settings.autoMode || 'foot', true); toast(e.target.checked ? 'The app will order each day for you' : 'Automatic ordering is off'); } });
-  kids.push(el('div', { class: 'card dayset' }, el('label', { class: 'field' }, 'I head out at', startIn), el('label', { class: 'switch' }, 'Order my day automatically', autoIn)));
+  // travel days: on the way in you start when you reach the hotel, on the way out you have a time to leave by
+  const firstDay = selDay === days[0], lastDay = selDay === days[days.length - 1] && days.length > 1;
+  const endIn = el('input', { type: 'time', value: (S.dayEnd || {})[selDay] || '', 'aria-label': 'Leave by', onchange: e => { if (!S.dayEnd) S.dayEnd = {}; if (e.target.value) S.dayEnd[selDay] = e.target.value; else delete S.dayEnd[selDay]; save(); renderPlan(); } });
+  const doneAt = (S.dayDone || {})[selDay], mustGo = (S.dayEnd || {})[selDay];
+  kids.push(el('div', { class: 'card dayset' },
+    el('label', { class: 'field' }, firstDay ? (H ? 'I get to my hotel at' : 'I arrive at') : 'I head out at', startIn),
+    firstDay ? el('p', { class: 'sub' }, 'Travelling in that day? Put the time you expect to arrive after your flight, train or drive. The day is planned from then.') : null,
+    lastDay ? el('label', { class: 'field' }, 'I have to leave for home by', endIn) : null,
+    lastDay && mustGo && doneAt && stops.length && doneAt > mustGo ? el('p', { class: 'err' }, `This plan finishes around ${fmtTime(doneAt)}, after you need to leave at ${fmtTime(mustGo)}. Drop a stop or start earlier.`) : null,
+    el('label', { class: 'switch' }, 'Order my day automatically', autoIn)));
   if (aiCard(selDay)) kids.push(aiCard(selDay));
   if (stops.length >= 2) kids.push(el('div', { class: 'two' },
     el('button', { type: 'button', class: 'btn primary', onclick: () => optimizeMenu(selDay) }, ic('sparkle'), 'Best order'),
@@ -833,7 +847,7 @@ function planSegment(seg, m, hasHotel, clock0) {
     for (const p of seq) {
       t += travel(prev, node(p)); arr.push(t);
       if (isBooked(p)) { late += Math.max(0, t - toMin(p.time) - 5); t = Math.max(t, toMin(p.time)) + (p.dwell || DWELL_BOOKED); }
-      else { const w = BEST_WIN[p.best]; if (w) off += Math.max(0, w[0] - t, t - w[1]); t += p.dwell || DWELL; }
+      else { const w = BEST_WIN[p.best]; if (w) off += Math.max(0, w[0] - t, t - w[1]); if (planDay && closedAt(p, planDay, t)) off += 240; t += p.dwell || DWELL; }
       prev = node(p);
     }
     return { arr, late, off, end: t + (hasHotel ? travel(prev, 0) : 0) };
@@ -875,6 +889,8 @@ async function optimizeDay(day, profile, quiet) {
   const timed = anyBooked || !!ds || !!quiet;
   const orderBefore = items.map(p => p.id).join();
   if (!quiet) toast(anyBooked ? 'Planning around your bookings…' : 'Finding the shortest route…');
+  await Promise.all(items.slice(0, 12).map(fetchHours)); // so the plan can steer around closed hours
+  planDay = day;
   const legSum = async seq => { // total time of hotel -> seq -> hotel
     let t = 0;
     for (const seg of seq) { const pts = (H ? [H] : []).concat(seg); if (pts.length < 2) continue; const { m } = await costMatrix(pts, profile); let prev = 0; for (let i = 1; i < pts.length; i++) { t += m[prev][i]; prev = i; } if (H) t += m[prev][0]; }
@@ -910,6 +926,7 @@ async function optimizeDay(day, profile, quiet) {
     const br = breaks[si];
     if (br && timed) { if (br.time && toMin(br.time) > clock) clock = toMin(br.time); else br.time = toHM(clock); clock += BREAK_MIN; }
   }
+  if (timed) { if (!S.dayDone) S.dayDone = {}; S.dayDone[day] = toHM(clock); }
   const after = await legSum(newSegs);
   const ordered = []; newSegs.forEach((sg, i) => { ordered.push(...sg); if (breaks[i]) ordered.push(breaks[i]); });
   // write back: keep other days in place, put this day's items in the new order where they were
@@ -937,6 +954,118 @@ async function optimizeDay(day, profile, quiet) {
   else toast(saved > 60 ? `New order saves about ${fmtDur(saved)} of ${how}${timesOk ? '' : '. Check your times'}` : `This is already the best order for ${how}`);
   if (!usedReal) console.info('Best order used straight-line distances (routing server unavailable).');
 }
+
+/* ---------- budget ----------
+   Spending is logged in whatever currency was paid and shown in the home currency (rates: frankfurter, free, no key). */
+const CURS = ['USD', 'CAD', 'EUR', 'GBP', 'MXN', 'JPY', 'AUD', 'NZD', 'CHF', 'SEK', 'NOK', 'DKK', 'PLN', 'CZK', 'TRY', 'AED', 'INR', 'CNY', 'KRW', 'THB', 'SGD', 'HKD', 'BRL', 'ZAR'];
+const EURO = 'FR DE ES IT PT NL BE AT FI IE GR'.split(' ');
+const CUR_OF = { CA: 'CAD', US: 'USD', GB: 'GBP', AU: 'AUD', NZ: 'NZD', CH: 'CHF', SE: 'SEK', NO: 'NOK', DK: 'DKK', PL: 'PLN', CZ: 'CZK', TR: 'TRY', AE: 'AED', IN: 'INR', CN: 'CNY', JP: 'JPY', KR: 'KRW', TH: 'THB', SG: 'SGD', HK: 'HKD', MX: 'MXN', BR: 'BRL', ZA: 'ZAR' };
+const homeCur = () => S.settings.cur || (EURO.includes(S.settings.country) ? 'EUR' : CUR_OF[S.settings.country]) || 'USD';
+const money = (n, cur) => { try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: cur, maximumFractionDigits: Math.abs(n) >= 1000 ? 0 : 2 }).format(n); } catch (e) { return `${n.toFixed(2)} ${cur}`; } };
+let fx = (() => { try { return JSON.parse(localStorage.getItem('trailhead.fx')) || null; } catch (e) { return null; } })();
+async function loadFx() {
+  const base = homeCur();
+  if (fx && fx.base === base && Date.now() - fx.t < 12 * 3600e3) return;
+  for (const u of [`https://api.frankfurter.dev/v1/latest?base=${base}`, `https://api.frankfurter.app/latest?from=${base}`, `https://open.er-api.com/v6/latest/${base}`]) {
+    try { const j = await getJSON(u); if (j && j.rates) { fx = { base, t: Date.now(), rates: { ...j.rates, [base]: 1 } }; try { localStorage.setItem('trailhead.fx', JSON.stringify(fx)); } catch (e) { /* full */ } return; } } catch (e) { /* try the next one */ }
+  }
+}
+// amount in the home currency, or null when no rate is known yet
+const toHome = x => (x.cur === homeCur() ? x.amount : fx && fx.base === homeCur() && fx.rates[x.cur] ? x.amount / fx.rates[x.cur] : null);
+const myLabel = () => (user ? uname(user.email) : 'Me');
+const budgetPeople = () => { const names = members.map(m => m.name).filter(Boolean); return names.length > 1 ? names : [myLabel()]; };
+function budgetTotals() {
+  const list = S.expenses || []; let total = 0, missing = 0; const perDay = {}, bal = {};
+  list.forEach(x => {
+    const h = toHome(x); if (h == null) { missing++; return; }
+    total += h; perDay[x.day || ''] = (perDay[x.day || ''] || 0) + h;
+    const among = x.among && x.among.length ? x.among : [x.by];
+    bal[x.by] = (bal[x.by] || 0) + h; among.forEach(n => { bal[n] = (bal[n] || 0) - h / among.length; });
+  });
+  return { total, perDay, bal, missing };
+}
+function budgetHomeCard() {
+  if (!curTrip() && !(S.expenses || []).length) return null;
+  const t = budgetTotals(), n = (S.expenses || []).length;
+  return el('button', { type: 'button', class: 'wx budgetcard', onclick: () => { prevTab = tab; go('budget', { snap: 'full' }); } },
+    el('div', { class: 'wx-ic' }, '💳'), el('div', { class: 'wx-t' }, el('b', {}, 'Trip spending'), el('span', {}, n ? `${n} ${n === 1 ? 'expense' : 'expenses'} so far` : 'Log what you spend and split it with your group')),
+    el('div', { class: 'wx-temp', style: 'font-size:20px' }, n ? money(t.total, homeCur()) : 'Add'));
+}
+function renderBudget() {
+  const box = document.querySelector('[data-screen=budget]'); if (!box) return;
+  loadFx().then(() => { if (!box.hidden && !box.dataset.fx) { box.dataset.fx = '1'; renderBudget(); } });
+  const people = budgetPeople(), days = tripDays(), home = homeCur(), t = budgetTotals();
+  const list = (S.expenses || []).slice().sort((x, y) => (y.day || '').localeCompare(x.day || '') || y.id.localeCompare(x.id));
+  const f = (label, input) => el('label', { class: 'field' }, label, input);
+  const what = el('input', { type: 'text', maxlength: '60', placeholder: 'Dinner, tickets, taxi…', required: true });
+  const amt = el('input', { type: 'number', min: '0', step: '0.01', inputmode: 'decimal', placeholder: '0.00', required: true });
+  const lastCur = list[0] ? list[0].cur : home;
+  const cur = el('select', {}, CURS.map(c => el('option', { value: c, selected: c === lastCur }, c)));
+  const today = isoToday(), defDay = days.includes(today) ? today : (days[0] || '');
+  const day = el('select', {}, el('option', { value: '' }, 'No day'), days.map(d => el('option', { value: d, selected: d === defDay }, dayLabel(d))));
+  const by = el('select', {}, people.map(n => el('option', { value: n, selected: n === myLabel() }, n)));
+  const among = new Set(people);
+  const amongBox = el('div', { class: 'chips wrap' }, people.map(n => el('button', { type: 'button', class: 'chip', 'aria-pressed': 'true', onclick: e => { if (among.has(n)) { if (among.size > 1) among.delete(n); } else among.add(n); e.currentTarget.setAttribute('aria-pressed', String(among.has(n))); } }, n)));
+  const form = el('form', { class: 'card form', onsubmit: e => {
+    e.preventDefault(); const v = parseFloat(amt.value); if (!(v > 0)) { toast('Enter an amount'); return; }
+    if (!S.expenses) S.expenses = [];
+    S.expenses.push({ id: uid(), day: day.value, what: what.value.trim(), amount: Math.round(v * 100) / 100, cur: cur.value, by: by.value, among: [...among] });
+    save(); delete box.dataset.fx; renderBudget(); toast('Expense added');
+  } }, el('h3', { class: 'sec' }, 'Add an expense'), f('What was it for?', what), el('div', { class: 'two' }, f('Amount', amt), f('Currency', cur)), f('Day', day),
+    people.length > 1 ? f('Paid by', by) : null, people.length > 1 ? el('div', { class: 'field' }, 'Split between', amongBox) : null,
+    el('button', { type: 'submit', class: 'btn primary block' }, 'Add expense'));
+  const homeSel = el('select', { 'aria-label': 'Home currency', onchange: e => { S.settings.cur = e.target.value; save(); fx = null; delete box.dataset.fx; renderBudget(); } }, CURS.map(c => el('option', { value: c, selected: c === home }, c)));
+  const kids = [el('div', { class: 'h-row' }, el('h2', { class: 'title' }, 'Spending'), el('button', { type: 'button', class: 'link', onclick: () => go(prevTab === 'budget' ? 'today' : prevTab) }, 'Done')),
+    el('div', { class: 'card form' }, el('div', { class: 'h-row' }, el('div', {}, el('p', { class: 'sub' }, 'Total so far'), el('h2', { class: 'title' }, money(t.total, home))), el('label', { class: 'field', style: 'width:110px' }, 'Shown in', homeSel)),
+      t.missing ? el('p', { class: 'sub' }, `${t.missing} ${t.missing === 1 ? 'expense is' : 'expenses are'} in another currency and will be added once exchange rates load.`) : null,
+      days.filter(d => t.perDay[d]).length ? el('div', { class: 'list' }, days.filter(d => t.perDay[d]).map(d => el('div', { class: 'row' }, el('span', { class: 'txt' }, el('b', {}, dayLabel(d))), el('b', {}, money(t.perDay[d], home))))) : null)];
+  if (people.length > 1) {
+    const rows = people.map(n => [n, Math.round((t.bal[n] || 0) * 100) / 100]);
+    kids.push(el('div', { class: 'card form' }, el('h3', { class: 'sec' }, 'Who owes what'),
+      el('div', { class: 'list' }, rows.map(([n, v]) => el('div', { class: 'row' }, el('span', { class: 'tile' }, n[0].toUpperCase()), el('span', { class: 'txt' }, el('b', {}, n), el('span', {}, Math.abs(v) < 0.01 ? 'All square' : v > 0 ? 'Gets back' : 'Owes')), el('b', {}, Math.abs(v) < 0.01 ? '' : money(Math.abs(v), home))))),
+      S.shared ? null : el('p', { class: 'sub' }, 'Turn on "Plan together" in your trip group so everyone sees the same expenses.')));
+  }
+  kids.push(form);
+  if (list.length) kids.push(el('h3', { class: 'sec' }, 'Expenses'), el('div', { class: 'list' }, list.map(x => {
+    const h = toHome(x), share = x.among && x.among.length > 1 ? `split ${x.among.length} ways` : '';
+    return el('button', { type: 'button', class: 'row', onclick: () => actionSheet(x.what, [{ icon: 'trash', label: 'Delete this expense', fn: () => { S.expenses = S.expenses.filter(y => y !== x && y.id !== x.id); save(); renderBudget(); } }]) },
+      el('span', { class: 'txt' }, el('b', {}, x.what), el('span', {}, [x.day ? shortDate(x.day) : '', people.length > 1 ? `paid by ${x.by}` : '', share].filter(Boolean).join(' · '))),
+      el('span', { style: 'text-align:right;flex:none' }, el('b', {}, money(x.amount, x.cur)), x.cur !== home && h != null ? el('span', { class: 'sub', style: 'display:block' }, money(h, home)) : null));
+  })));
+  box.replaceChildren(...kids);
+}
+
+/* ---------- opening hours (Google Places; skipped quietly without a key) ----------
+   p.hours is a list of [openDay, openMinute, closeDay, closeMinute] (Sunday = 0), 'always', or absent when unknown. */
+async function fetchHours(p) {
+  if (!G.key || !G.places || p.type === 'break' || (p.hoursAt && Date.now() - p.hoursAt < 30 * 864e5)) return;
+  try {
+    gCount('hours');
+    let h;
+    if (p.gid) h = (await gFetch(`https://places.googleapis.com/v1/places/${encodeURIComponent(p.gid)}`, { mask: 'regularOpeningHours' })).regularOpeningHours;
+    else {
+      const j = await gFetch('https://places.googleapis.com/v1/places:searchText', { mask: 'places.id,places.regularOpeningHours',
+        body: { textQuery: p.name, maxResultCount: 1, locationBias: { circle: { center: gLL(p), radius: 300 } } } });
+      const hit = (j.places || [])[0]; if (hit) { p.gid = hit.id; h = hit.regularOpeningHours; }
+    }
+    p.hoursAt = Date.now();
+    const per = (h && h.periods) || [];
+    if (!per.length) delete p.hours;
+    else if (per.length === 1 && !per[0].close) p.hours = 'always';
+    else p.hours = per.filter(x => x.open && x.close).map(x => [x.open.day, x.open.hour * 60 + (x.open.minute || 0), x.close.day, x.close.hour * 60 + (x.close.minute || 0)]);
+  } catch (e) { gFail('places', e); }
+}
+// null when unknown or open; otherwise a short reason it is closed at that minute of that day
+function closedAt(p, day, min) {
+  if (!p || !Array.isArray(p.hours) || !day || min == null) return null;
+  const dow = dt(day).getDay(), w = dow * 1440 + min;
+  const open = p.hours.some(([od, om, cd, cm]) => { const s = od * 1440 + om; let e = cd * 1440 + cm; if (e <= s) e += 10080; return (s <= w && w < e) || (s <= w + 10080 && w + 10080 < e); });
+  if (open) return null;
+  const later = p.hours.filter(([od, om]) => od === dow && om > min).map(x => x[1]).sort((x, y) => x - y)[0];
+  if (later != null) return `opens ${fmtTime(toHM(later))}`;
+  return p.hours.some(([od]) => od === dow) ? 'already closed by then' : 'closed that day';
+}
+let planDay = null; // the day being planned, so the planner can avoid closed hours
 
 /* ---------- automatic planning ----------
    Whenever what is on a day changes (a stop added, moved in, removed, a booking or the start time edited), the day is
@@ -1173,7 +1302,7 @@ function shortAddr(r) {
 }
 function addPlace(r, day) {
   if (S.places.some(p => Math.abs(p.lat - r.lat) < 1e-5 && Math.abs(p.lon - r.lon) < 1e-5)) { toast('Already on your list'); return; }
-  const p = { id: uid(), name: r.name, address: r.address || '', lat: r.lat, lon: r.lon, cat: r.cat || '', notes: '', time: '', day: day || null, done: false, added: Date.now() };
+  const p = { id: uid(), ...(r.gid ? { gid: r.gid } : {}), name: r.name, address: r.address || '', lat: r.lat, lon: r.lon, cat: r.cat || '', notes: '', time: '', day: day || null, done: false, added: Date.now() };
   S.places.push(p); save(); wantPhoto(p); rerender();
   toast(day ? `Added to ${dt(day).toLocaleDateString(undefined, { weekday: 'long' })}` : 'Added to your wishlist');
   return p;
@@ -1593,7 +1722,8 @@ const G_FREE = [
   ['details', 'Place lookups', 10000],
   ['nearby', 'Nearby places', 5000],
   ['routes', 'Walk and transit times', 10000],
-  ['routes_pro', 'Drive times with traffic', 5000]
+  ['routes_pro', 'Drive times with traffic', 5000],
+  ['hours', 'Opening hours', 1000]
 ];
 async function renderAdmin() {
   const box = document.querySelector('[data-screen=admin]');

@@ -391,3 +391,6 @@ body.live .aifab{bottom:calc(168px + env(safe-area-inset-bottom,0px))}
 .aiform input:focus{border-color:var(--ink);outline:0}
 .aiform .btn{flex:none;min-height:48px;width:52px;padding:0}
 @media (min-width:900px){.aifab{right:24px;bottom:24px}body.live .aifab{bottom:104px}.aipanel{left:auto;right:24px;bottom:92px;width:380px}body.live .aipanel{bottom:172px}}
+.sub.closed{font-weight:700;color:var(--danger,#e5484d)}
+.budgetcard{width:100%;border:0;text-align:left;font:inherit;color:inherit;cursor:pointer}
+.chips.wrap .chip[aria-pressed=false]{opacity:.5}
