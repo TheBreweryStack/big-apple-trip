@@ -436,3 +436,6 @@ body.live .aifab{bottom:calc(168px + env(safe-area-inset-bottom,0px))}
 .actionsheet.setup .field input{background:var(--card)}
 .actionsheet.setup .chips{flex-wrap:wrap}
 .actionsheet>.btn.primary{background:var(--ink);color:var(--on-ink)}
+
+.sub.who{font-weight:700;opacity:.9}
+.stop .sub.who{color:var(--accent)}

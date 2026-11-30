@@ -765,7 +765,7 @@ function pcard(p, o) {
   if (o) ph.append(el('span', { class: 'dist' }, `${fmtDist(haversine(o, p))}`));
   if (!p.day) ph.append(el('span', { class: 'heart emo' }, emojiOf(p)));
   return el('button', { type: 'button', class: 'pcard' + (p.done ? ' done' : ''), onclick: () => openDetail(p.id) }, ph,
-    el('div', { class: 'pbody' }, el('h4', {}, p.name), el('span', { class: 'sub' }, p.done ? 'Visited' : (gLine(p) || p.blurb || p.address || p.cat || ''))));
+    el('div', { class: 'pbody' }, el('h4', {}, p.name), el('span', { class: 'sub' }, p.done ? 'Visited' : (gLine(p) || p.blurb || p.address || p.cat || '')), byText(p) ? el('span', { class: 'sub who' }, byText(p)) : null));
 }
 
 /* ---------- PLAN ---------- */
@@ -801,7 +801,7 @@ function renderPlan() {
     if (prev) { tl.append(leg(prev, p)); total += haversine(prev, p); }
     tl.append(el('button', { type: 'button', class: 'stop' + (p.done ? ' done' : ''), onclick: () => openDetail(p.id) },
       el('div', { class: 'rail' }, el('span', { class: 'num' }, p.done ? '✓' : n)),
-      el('div', { class: 'scard' }, photoEl(p), el('div', {}, p.time ? el('div', { class: 'time' }, fmtTime(p.time), p.booked ? el('span', { class: 'bk' }, p.guests ? `Booked · ${p.guests}` : 'Booked') : null) : p.booked ? el('div', { class: 'time' }, el('span', { class: 'bk' }, 'Booked, no time yet')) : null, el('h4', {}, p.name), el('div', { class: 'sub' }, p.notes || p.aiNote || p.blurb || p.address || ''), p.dwell && aiOn() ? el('div', { class: 'sub stay' }, `About ${fmtDur(p.dwell * 60)} here`) : null,
+      el('div', { class: 'scard' }, photoEl(p), el('div', {}, p.time ? el('div', { class: 'time' }, fmtTime(p.time), p.booked ? el('span', { class: 'bk' }, p.guests ? `Booked · ${p.guests}` : 'Booked') : null) : p.booked ? el('div', { class: 'time' }, el('span', { class: 'bk' }, 'Booked, no time yet')) : null, el('h4', {}, p.name), el('div', { class: 'sub' }, p.notes || p.aiNote || p.blurb || p.address || ''), p.dwell && aiOn() ? el('div', { class: 'sub stay' }, `About ${fmtDur(p.dwell * 60)} here`) : null, byText(p) ? el('div', { class: 'sub who' }, byText(p)) : null,
         p.time && closedAt(p, selDay, toMin(p.time)) ? el('div', { class: 'sub closed' }, `Looks closed at ${fmtTime(p.time)} (${closedAt(p, selDay, toMin(p.time))})`) : null))));
     prev = p;
   });
@@ -1099,6 +1099,9 @@ async function loadFx() {
 // amount in the home currency, or null when no rate is known yet
 const toHome = x => (x.cur === homeCur() ? x.amount : fx && fx.base === homeCur() && fx.rates[x.cur] ? x.amount / fx.rates[x.cur] : null);
 const myLabel = () => (user ? uname(user.email) : 'Me');
+// in a group, every place and expense remembers who put it there
+const inGroup = () => !!S.shared || members.length > 1;
+const byText = x => (inGroup() && x && x.by0 ? (x.by0 === myLabel() ? 'Added by you' : `Added by ${x.by0}`) : '');
 const budgetPeople = () => { const names = members.map(m => m.name).filter(Boolean); return names.length > 1 ? names : [myLabel()]; };
 function budgetTotals() {
   const list = S.expenses || []; let total = 0, missing = 0; const perDay = {}, bal = {};
@@ -1135,7 +1138,7 @@ function renderBudget() {
   const form = el('form', { class: 'card form', onsubmit: e => {
     e.preventDefault(); const v = parseFloat(amt.value); if (!(v > 0)) { toast('Enter an amount'); return; }
     if (!S.expenses) S.expenses = [];
-    S.expenses.push({ id: uid(), day: day.value, what: what.value.trim(), amount: Math.round(v * 100) / 100, cur: cur.value, by: by.value, among: [...among] });
+    S.expenses.push({ id: uid(), day: day.value, what: what.value.trim(), amount: Math.round(v * 100) / 100, cur: cur.value, by: by.value, among: [...among], ...(user ? { by0: myLabel() } : {}) });
     save(); delete box.dataset.fx; renderBudget(); toast('Expense added');
   } }, el('h3', { class: 'sec' }, 'Add an expense'), f('What was it for?', what), el('div', { class: 'two' }, f('Amount', amt), f('Currency', cur)), f('Day', day),
     people.length > 1 ? f('Paid by', by) : null, people.length > 1 ? el('div', { class: 'field' }, 'Split between', amongBox) : null,
@@ -1155,7 +1158,7 @@ function renderBudget() {
   if (list.length) kids.push(el('h3', { class: 'sec' }, 'Expenses'), el('div', { class: 'list' }, list.map(x => {
     const h = toHome(x), share = x.among && x.among.length > 1 ? `split ${x.among.length} ways` : '';
     return el('button', { type: 'button', class: 'row', onclick: () => actionSheet(x.what, [{ icon: 'trash', label: 'Delete this expense', fn: () => { S.expenses = S.expenses.filter(y => y !== x && y.id !== x.id); save(); renderBudget(); } }]) },
-      el('span', { class: 'txt' }, el('b', {}, x.what), el('span', {}, [x.day ? shortDate(x.day) : '', people.length > 1 ? `paid by ${x.by}` : '', share].filter(Boolean).join(' · '))),
+      el('span', { class: 'txt' }, el('b', {}, x.what), el('span', {}, [x.day ? shortDate(x.day) : '', people.length > 1 ? `paid by ${x.by}` : '', share, x.by0 && x.by0 !== x.by ? byText(x).toLowerCase() : ''].filter(Boolean).join(' · '))),
       el('span', { style: 'text-align:right;flex:none' }, el('b', {}, money(x.amount, x.cur)), x.cur !== home && h != null ? el('span', { class: 'sub', style: 'display:block' }, money(h, home)) : null));
   })));
   box.replaceChildren(...kids);
@@ -1612,7 +1615,7 @@ function addPlace(r, day) {
   const clash = S.places.some(p => Math.abs(p.lat - r.lat) < 1e-5 && Math.abs(p.lon - r.lon) < 1e-5);
   if (clash && !r.own) { toast('Already on your list'); return; }
   if (clash) r = { ...r, lat: r.lat + 0.00012, lon: r.lon + 0.00012 }; // sits beside the pin that is already there
-  const p = { id: uid(), ...(r.gid ? { gid: r.gid } : {}), name: r.name, address: r.address || '', lat: r.lat, lon: r.lon, cat: r.cat || '', notes: '', time: '', day: day || null, done: false, added: Date.now(), ...(r.extra || {}) };
+  const p = { id: uid(), ...(r.gid ? { gid: r.gid } : {}), name: r.name, address: r.address || '', lat: r.lat, lon: r.lon, cat: r.cat || '', notes: '', time: '', day: day || null, done: false, added: Date.now(), ...(user ? { by0: myLabel() } : {}), ...(r.extra || {}) };
   S.places.push(p); save(); wantPhoto(p); rerender();
   toast(day ? `Added to ${dt(day).toLocaleDateString(undefined, { weekday: 'long' })}` : 'Added to your wishlist');
   return p;
@@ -1758,7 +1761,8 @@ async function openDetail(id, refresh) {
     p.time ? el('span', { class: 'tag' }, ic('clock'), fmtTime(p.time)) : null,
     p.booked ? el('span', { class: 'tag ok' }, ic('check'), p.guests ? `Booked for ${p.guests}` : 'Booked') : null,
     p.done ? el('span', { class: 'tag ok' }, ic('check'), 'Visited') : null,
-    p.cat ? el('span', { class: 'tag' }, p.cat.replace(/_/g, ' ')) : null);
+    p.cat ? el('span', { class: 'tag' }, p.cat.replace(/_/g, ' ')) : null,
+    byText(p) ? el('span', { class: 'tag who' }, ic('user'), byText(p)) : null);
   const modes = el('div', { class: 'modes' });
   const daySel = el('select', { onchange: e => { p.day = e.target.value || null; save(); rerender(); } },
     el('option', { value: '' }, 'Wishlist, any day'), days.map(d => el('option', { value: d }, dayLabel(d))));
