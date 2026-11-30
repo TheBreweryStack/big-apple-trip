@@ -655,7 +655,8 @@ function renderToday() {
   loadBanner();
   if (bannerUrl && bannerFor === bannerKey()) { hero.innerHTML = ''; hero.classList.add('has-img'); hero.style.backgroundImage = `linear-gradient(180deg,rgba(8,12,16,.12) 0%,rgba(8,12,16,.72) 100%),url("${bannerUrl}")`; }
   hero.append(el('div', { class: 'eyebrow' }, st.label), el('h2', {}, S.trip.name || 'Your trip'), meta);
-  if (aiImage && aiOn()) hero.append(el('button', { type: 'button', class: 'roundbtn herobtn', 'aria-label': 'Make a new banner picture', title: 'New banner picture', onclick: () => makeBanner(false) }, ic('sparkle')));
+  if (bannerUrl && bannerCredit && bannerFor === bannerKey()) hero.append(el('span', { class: 'credit' }, bannerCredit));
+  if (aiOn()) hero.append(el('button', { type: 'button', class: 'roundbtn herobtn', 'aria-label': 'Make a new banner picture', title: 'New banner picture', onclick: () => makeBanner(false) }, ic('sparkle')));
 
   const planned = realPlaces().filter(p => p.day).length, wish = S.places.filter(p => !p.day && !p.done).length, done = S.places.filter(p => p.done).length;
   const stat = (n, l) => el('div', { class: 'stat' }, el('b', {}, n), el('span', {}, l));
@@ -1213,13 +1214,16 @@ fetch('api/ai').then(r => r.json()).then(j => { aiReady = !!(j && j.ok); aiImage
 /* Trip banner drawn by the AI from the destination. Kept on this device only (it is a picture, too big for the saved trip). */
 const MEDIA = 'trailhead-media';
 const bannerKey = () => { const s = `${S.trip.name}|${S.hotel ? S.hotel.address || S.hotel.name : ''}`; let h = 0; for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h.toString(36); };
-let bannerUrl = null, bannerFor = '', bannerBusy = false;
+let bannerUrl = null, bannerFor = '', bannerBusy = false, bannerCredit = '';
+const bannerPhotos = () => { try { return JSON.parse(localStorage.getItem('trailhead.bannerPhoto')) || {}; } catch (e) { return {}; } };
 async function loadBanner() {
   const k = bannerKey(); if (bannerFor === k) return;
-  bannerFor = k; bannerUrl = null;
+  bannerFor = k; bannerUrl = null; bannerCredit = '';
   try { const r = await (await caches.open(MEDIA)).match(`/banner/${k}`); if (r) { bannerUrl = URL.createObjectURL(await r.blob()); if (tab === 'today' && !selectedId) rerender(); return; } } catch (e) { /* no cache here */ }
-  let failed = ''; try { failed = localStorage.getItem('trailhead.bannerFail') || ''; } catch (e) { /* private mode */ }
-  if (aiImage && aiOn() && (S.trip.name || S.hotel) && failed !== k) makeBanner(true); // once per trip, on its own
+  const ph = bannerPhotos()[k]; // a real photo found earlier for this trip
+  if (ph && /^https:\/\/upload\.wikimedia\.org\//.test(ph.url)) { bannerUrl = ph.url; bannerCredit = `${ph.city} · photo: Wikipedia`; if (tab === 'today' && !selectedId) rerender(); return; }
+  let failed = ''; try { failed = localStorage.getItem('trailhead.bannerFail2') || ''; } catch (e) { /* private mode */ }
+  if (aiOn() && (S.trip.name || S.hotel) && failed !== k) makeBanner(true); // once per trip, on its own
 }
 async function makeBanner(quiet) {
   if (bannerBusy || !sb) return;
@@ -1242,11 +1246,25 @@ async function makeBanner(quiet) {
       bannerUrl = URL.createObjectURL(blob); bannerFor = k; err = '';
       if (tab === 'today' && !selectedId) rerender();
       if (!quiet) toast('New banner ready');
-    } else err = j.error || 'failed';
+    } else {
+      err = j.error || 'failed';
+      if (j.city) {
+        // no AI picture available: use the destination's main photo from Wikipedia (free)
+        const u = new URLSearchParams({ action: 'query', format: 'json', origin: '*', redirects: '1', titles: j.city, prop: 'pageimages', piprop: 'thumbnail', pithumbsize: '1280' });
+        const w = await getJSON(`${API.wiki}?${u}`), pg = w.query && Object.values(w.query.pages)[0], url = pg && pg.thumbnail && pg.thumbnail.source;
+        if (url) {
+          const all = bannerPhotos(); all[k] = { url, city: j.city }; try { localStorage.setItem('trailhead.bannerPhoto', JSON.stringify(all)); } catch (e) { /* full */ }
+          bannerUrl = url; bannerFor = k; bannerCredit = `${j.city} · photo: Wikipedia`;
+          if (tab === 'today' && !selectedId) rerender();
+          if (!quiet) toast(err === 'free-tier-limit' ? `Your free Gemini plan does not include pictures, so here is a photo of ${j.city}` : `Here is a photo of ${j.city}`);
+          err = 'photo';
+        }
+      }
+    }
   } catch (e) { /* offline or blocked */ }
   bannerBusy = false;
-  if (err) {
-    try { localStorage.setItem('trailhead.bannerFail', k); } catch (e) { /* private mode */ }
+  if (err && err !== 'photo') {
+    try { localStorage.setItem('trailhead.bannerFail2', k); } catch (e) { /* private mode */ }
     if (!quiet) toast(err === 'free-tier-limit' || err === 'slow-down' ? 'The picture maker is at its limit for now. Try again later.' : err === 'no-image-model' ? 'Your Gemini key cannot make pictures.' : 'Could not make a banner right now');
   }
 }
