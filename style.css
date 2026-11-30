@@ -416,3 +416,23 @@ body.live .aifab{bottom:calc(168px + env(safe-area-inset-bottom,0px))}
 .pin.wish b{font-size:17px;line-height:1}
 .pin.wish.sel{border-color:#0c0e14}
 .heart.emo{font-size:16px;line-height:1}
+
+.actionsheet.setup{gap:12px}
+.actionsheet.setup .sub{padding:0 4px;margin-top:-8px}
+.setup-step{display:flex;gap:12px;padding:14px;border-radius:20px;background:var(--card)}
+.setup-step>div:last-child{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
+.setup-step p{color:var(--muted);font-size:14px;margin:0}
+.setup-step .btn{margin-top:4px}
+.setup-ic{flex:none;width:40px;height:40px;border-radius:14px;display:grid;place-items:center;background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent)}
+
+.own-btn{margin-top:10px}
+.own-spot{display:flex;align-items:center;gap:8px;padding:12px 14px;border-radius:14px;background:var(--card);color:var(--ink);font-size:14.5px}
+.own-spot span:nth-child(2){flex:1;min-width:0}
+.own-where{display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+.own-where .two{width:100%;display:grid;grid-template-columns:1fr auto;gap:8px}
+.own-found{width:100%;display:flex;flex-direction:column;gap:6px}
+.own-found .opt span{display:flex;flex-direction:column;min-width:0}
+.own-found .opt small{color:var(--muted);font-weight:500}
+.actionsheet.setup .field input{background:var(--card)}
+.actionsheet.setup .chips{flex-wrap:wrap}
+.actionsheet>.btn.primary{background:var(--ink);color:var(--on-ink)}

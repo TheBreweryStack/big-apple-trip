@@ -354,11 +354,29 @@ function groupOf(p) {
   if (/museum|gallery|attraction|landmark|monument|memorial|historic|church|cathedral|bridge|artwork|tourist|sculpture|plaza|square/.test(c)) return 'sights';
   return 'other';
 }
-const emojiOf = p => GROUPS[groupOf(p)][0];
+// a more exact emoji when the name or type gives it away (pizza, sushi, coffee...); the AI helper can also set p.emo
+const EMO = [[/pizza|pizzeria/, '🍕'], [/sushi|omakase|izakaya|japanese/, '🍣'], [/ramen|noodle|pho\b|udon/, '🍜'], [/burger|shake shack|five guys/, '🍔'], [/taco|taqueria|mexican|burrito/, '🌮'],
+  [/bagel/, '🥯'], [/steak|chophouse|bbq|barbecue|smokehouse/, '🥩'], [/pasta|italian|trattoria|osteria/, '🍝'], [/chicken|wings/, '🍗'], [/hot ?dog|frank/, '🌭'], [/sandwich|deli\b|pastrami|sub shop/, '🥪'],
+  [/dumpling|dim sum|chinese|bao\b/, '🥟'], [/curry|indian/, '🍛'], [/seafood|oyster|lobster|fish/, '🦞'], [/salad|vegan|vegetarian/, '🥗'], [/breakfast|brunch|pancake|waffle|diner/, '🥞'],
+  [/ice cream|gelato|frozen yogurt/, '🍦'], [/donut|doughnut/, '🍩'], [/cookie|levain/, '🍪'], [/cupcake|cake|bakery|patisserie|pastry/, '🧁'], [/chocolate|candy|sweets/, '🍫'], [/bubble tea|boba|tea house|tea room/, '🧋'], [/cafe|café|coffee|espresso|roaster/, '☕'],
+  [/brewery|beer|pub\b|taproom|ale house/, '🍺'], [/wine/, '🍷'], [/rooftop bar|cocktail|speakeasy|lounge|\bbar\b/, '🍸'], [/night ?club|dance club/, '🪩'],
+  [/christmas tree|tree lighting/, '🎄'], [/santa/, '🎅'], [/ice rink|ice skating|skating/, '⛸️'], [/christmas|xmas|holiday market|winter village/, '🎄'],
+  [/statue of liberty/, '🗽'], [/bridge/, '🌉'], [/ferry|cruise|boat|pier\b/, '⛴️'], [/observation|observatory|top of the|summit|skydeck|viewpoint|lookout/, '🌆'], [/zoo/, '🦁'], [/aquarium/, '🐠'], [/beach/, '🏖️'],
+  [/botanic|garden/, '🌷'], [/park\b|trail|hiking/, '🌳'], [/museum/, '🏛️'], [/gallery|art\b/, '🎨'], [/church|cathedral|chapel|basilica/, '⛪'], [/library|book/, '📚'], [/memorial|monument/, '🕯️'],
+  [/broadway|theat|musical/, '🎭'], [/cinema|movie/, '🎬'], [/stadium|arena|ballpark/, '🏟️'], [/concert|music hall|jazz/, '🎵'], [/comedy/, '😂'], [/arcade|amusement|theme park/, '🎢'], [/casino/, '🎰'],
+  [/toy|lego|fao/, '🧸'], [/sneaker|shoe/, '👟'], [/mall|department store|outlet|boutique|clothing|shop|store/, '🛍️'], [/market/, '🧺'], [/spa\b|wellness/, '💆'], [/station|terminal/, '🚉'], [/hotel/, '🏨']];
+function emojiOf(p) {
+  if (p.emo) return p.emo;
+  const t = `${p.name} ${p.cat || ''} ${(p.g && p.g.type) || ''}`.toLowerCase();
+  const hit = EMO.find(x => x[0].test(t));
+  const g = groupOf(p);
+  if (hit && !(p.tag === 'xmas')) return hit[1];
+  return GROUPS[g][0];
+}
 let sortBusy = false;
 // ask the AI helper once for every wishlist place it has not looked at yet
 async function aiSort(quiet) {
-  const todo = S.places.filter(p => p.type !== 'break' && !p.tag && !p.tagTried).slice(0, 80);
+  const todo = S.places.filter(p => p.type !== 'break' && !p.emo && !p.emoTried).slice(0, 80);
   if (sortBusy || !aiOn() || !todo.length) return;
   sortBusy = true;
   try {
@@ -368,8 +386,8 @@ async function aiSort(quiet) {
         groups: Object.entries(GROUPS).map(([key, v]) => ({ key, label: v[1] })), places: todo.map(p => ({ id: p.id, name: p.name, kind: [p.cat, p.g && p.g.type].filter(Boolean).join(', ') })) } }) });
     if (r.ok) {
       const j = await r.json();
-      (j.items || []).forEach(x => { const p = S.places.find(y => y.id === x.id); if (p && !p.tag && GROUPS[x.group]) { p.tag = x.group; p.tagBy = 'ai'; } });
-      todo.forEach(p => { p.tagTried = 1; });
+      (j.items || []).forEach(x => { const p = S.places.find(y => y.id === x.id); if (!p) return; if (!p.tag && GROUPS[x.group]) { p.tag = x.group; p.tagBy = 'ai'; } if (x.emoji && !p.emo) p.emo = x.emoji; });
+      todo.forEach(p => { p.tagTried = 1; p.emoTried = 1; });
       save(); if (!typing()) rerender(); drawPlaces();
       if (!quiet) toast('Wishlist sorted');
     } else if (!quiet) toast(r.status === 429 ? 'The AI helper is at its free limit. Try again in a bit.' : 'The AI helper is not available right now');
@@ -494,6 +512,7 @@ function render(t) {
 function actionSheet(title, opts) {
   const a = $('#actionSheet'), sc = $('#scrim');
   const close = () => { a.hidden = true; sc.hidden = true; };
+  a.classList.remove('setup'); setupOpen = false;
   a.replaceChildren(el('h3', {}, title), ...opts.map(o => el('button', { type: 'button', class: 'opt ' + (o.cls || ''), onclick: () => { close(); o.fn(); } }, ic(o.icon), o.label)),
     el('button', { type: 'button', class: 'btn block', onclick: close }, 'Cancel'));
   a.hidden = false; sc.hidden = false; sc.onclick = close;
@@ -692,11 +711,11 @@ function renderToday() {
   if (days.length) meta.append(el('span', {}, `${shortDate(days[0])} – ${shortDate(days[days.length - 1])} · ${days.length} days`));
   if (S.hotel) meta.append(el('span', {}, S.hotel.name));
   if (homeTime()) meta.append(el('span', {}, homeTime()));
-  loadBanner();
-  if (bannerUrl && bannerFor === bannerKey()) { hero.innerHTML = ''; hero.classList.add('has-img'); hero.style.backgroundImage = `linear-gradient(180deg,rgba(8,12,16,.12) 0%,rgba(8,12,16,.72) 100%),url("${bannerUrl}")`; }
+  if (BANNER_PICS) loadBanner();
+  if (BANNER_PICS && bannerUrl && bannerFor === bannerKey()) { hero.innerHTML = ''; hero.classList.add('has-img'); hero.style.backgroundImage = `linear-gradient(180deg,rgba(8,12,16,.12) 0%,rgba(8,12,16,.72) 100%),url("${bannerUrl}")`; }
   hero.append(el('div', { class: 'eyebrow' }, st.label), el('h2', {}, S.trip.name || 'Your trip'), meta);
   if (bannerUrl && bannerCredit && bannerFor === bannerKey()) hero.append(el('span', { class: 'credit' }, bannerCredit));
-  if (aiOn()) hero.append(el('button', { type: 'button', class: 'roundbtn herobtn', 'aria-label': 'Make a new banner picture', title: 'New banner picture', onclick: () => makeBanner(false) }, ic('sparkle')));
+  if (BANNER_PICS && aiOn()) hero.append(el('button', { type: 'button', class: 'roundbtn herobtn', 'aria-label': 'Make a new banner picture', title: 'New banner picture', onclick: () => makeBanner(false) }, ic('sparkle')));
 
   const planned = realPlaces().filter(p => p.day).length, wish = S.places.filter(p => !p.day && !p.done).length, done = S.places.filter(p => p.done).length;
   const stat = (n, l) => el('div', { class: 'stat' }, el('b', {}, n), el('span', {}, l));
@@ -1179,7 +1198,7 @@ async function fetchHours(p) {
   } catch (e) { gFail('places', e); }
 }
 const infoQueue = []; let infoBusy = false, infoDone = 0;
-function wantInfo(p) { if (G.key && G.places && p.type !== 'break' && !(p.gAt && Date.now() - p.gAt < 30 * 864e5) && !infoQueue.includes(p)) { infoQueue.push(p); pumpInfo(); } }
+function wantInfo(p) { if (G.key && G.places && p.type !== 'break' && !p.own && !(p.gAt && Date.now() - p.gAt < 30 * 864e5) && !infoQueue.includes(p)) { infoQueue.push(p); pumpInfo(); } }
 async function pumpInfo() {
   if (infoBusy || !infoQueue.length) return;
   infoBusy = true;
@@ -1326,6 +1345,7 @@ fetch('api/ai').then(r => r.json()).then(j => { aiReady = !!(j && j.ok); aiImage
 const MEDIA = 'trailhead-media';
 const bannerKey = () => { const s = `${S.trip.name}|${S.hotel ? S.hotel.address || S.hotel.name : ''}`; let h = 0; for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h.toString(36); };
 let bannerUrl = null, bannerFor = '', bannerBusy = false, bannerCredit = '';
+const BANNER_PICS = false; // the owner asked for the plain green banner back (2026-11-29); set to true to bring pictures back
 const bannerPhotos = () => { try { return JSON.parse(localStorage.getItem('trailhead.bannerPhoto')) || {}; } catch (e) { return {}; } };
 async function loadBanner() {
   const k = bannerKey(); if (bannerFor === k) return;
@@ -1546,7 +1566,7 @@ function renderSearch() {
   const form = el('form', { class: 'searchbox', onsubmit: e => { e.preventDefault(); const q = input.value.trim(); if (q) { input.blur(); clearTimeout(t); run(q, true); } } },
     ic('search'), input);
   box.replaceChildren(el('div', { class: 'h-row' }, el('h2', { class: 'title' }, 'Search'), el('button', { type: 'button', class: 'link', onclick: () => go(prevTab) }, 'Done')),
-    form, results, popular);
+    form, el('button', { type: 'button', class: 'btn block own-btn', onclick: () => ownPlace({ title: '', q: '' }) }, ic('plus'), 'Add your own place'), results, popular);
 }
 /* Autocomplete: Photon (komoot, OpenStreetMap data, free, made for search-as-you-type), biased to the hotel or NYC. */
 let suggestCtl = null;
@@ -1589,11 +1609,56 @@ function shortAddr(r) {
   return parts.length ? parts.join(', ') : r.display_name.split(',').slice(1, 4).join(',').trim();
 }
 function addPlace(r, day) {
-  if (S.places.some(p => Math.abs(p.lat - r.lat) < 1e-5 && Math.abs(p.lon - r.lon) < 1e-5)) { toast('Already on your list'); return; }
+  const clash = S.places.some(p => Math.abs(p.lat - r.lat) < 1e-5 && Math.abs(p.lon - r.lon) < 1e-5);
+  if (clash && !r.own) { toast('Already on your list'); return; }
+  if (clash) r = { ...r, lat: r.lat + 0.00012, lon: r.lon + 0.00012 }; // sits beside the pin that is already there
   const p = { id: uid(), ...(r.gid ? { gid: r.gid } : {}), name: r.name, address: r.address || '', lat: r.lat, lon: r.lon, cat: r.cat || '', notes: '', time: '', day: day || null, done: false, added: Date.now(), ...(r.extra || {}) };
   S.places.push(p); save(); wantPhoto(p); rerender();
   toast(day ? `Added to ${dt(day).toLocaleDateString(undefined, { weekday: 'long' })}` : 'Added to your wishlist');
   return p;
+}
+
+/* ---------- your own place: any title at any spot, e.g. a Christmas carousel inside a square ---------- */
+function ownPlace(seed = {}) {
+  const a = $('#actionSheet'), sc = $('#scrim');
+  const close = () => { a.hidden = true; sc.hidden = true; a.classList.remove('setup'); };
+  let at = seed.lat != null ? { lat: seed.lat, lon: seed.lon, label: seed.address || seed.near || 'The spot you tapped' } : null;
+  const title = el('input', { type: 'text', maxlength: '80', placeholder: 'Double decker Christmas carousel', value: seed.title || '', 'aria-label': 'Title' });
+  const where = el('input', { type: 'text', placeholder: 'Greeley Square, or a street address', autocomplete: 'off', enterkeyhint: 'search', value: at ? '' : (seed.q || ''), 'aria-label': 'Where it is' });
+  const emo = el('input', { type: 'text', maxlength: '8', placeholder: '🎄', 'aria-label': 'Emoji' });
+  const note = el('input', { type: 'text', maxlength: '200', placeholder: 'What is there, when to go…', 'aria-label': 'Note' });
+  const spot = el('div', { class: 'own-spot' }), found = el('div', { class: 'own-found' }), msg = el('p', { class: 'err', hidden: true });
+  const quick = el('div', { class: 'chips wrap' }, ['🎄', '🎅', '⛸️', '🍽️', '☕', '🍸', '🛍️', '📸', '🎭', '⭐'].map(x => el('button', { type: 'button', class: 'chip', onclick: () => { emo.value = x; [...quick.children].forEach(c => c.setAttribute('aria-pressed', String(c.textContent === x))); } }, x)));
+  const showSpot = () => { spot.replaceChildren(...(at ? [ic('pin'), el('span', {}, at.label), el('button', { type: 'button', class: 'link', onclick: () => { at = null; showSpot(); where.focus(); } }, 'Change')] : [])); spot.hidden = !at; whereBox.hidden = !!at; };
+  const find = async () => {
+    const q = where.value.trim(); if (q.length < 2) return;
+    found.replaceChildren(el('div', { class: 'spin' }, 'Searching…'));
+    let res = [];
+    try { res = await suggest(q); } catch (e) { try { res = await searchPlaces(q); } catch (e2) {} }
+    if (!res.length) { found.replaceChildren(el('p', { class: 'sub' }, 'Nothing found. Try a street address, or use the middle of the map.')); return; }
+    found.replaceChildren(...res.slice(0, 5).map(r => el('button', { type: 'button', class: 'opt', onclick: async () => { const k = await ready(r); if (!k) return; at = { lat: k.lat, lon: k.lon, label: [k.name, k.address].filter(Boolean).join(', ') }; found.replaceChildren(); msg.hidden = true; showSpot(); } }, ic('pin'), el('span', {}, el('b', {}, r.name), r.address ? el('small', {}, r.address) : null))));
+  };
+  title.addEventListener('input', () => { msg.hidden = true; });
+  where.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); find(); } });
+  const whereBox = el('div', { class: 'own-where' }, el('div', { class: 'two' }, where, el('button', { type: 'button', class: 'btn', onclick: find }, 'Find')),
+    el('button', { type: 'button', class: 'link', onclick: () => { const c = map.getCenter(); at = { lat: c.lat, lon: c.lng, label: 'The middle of the map' }; found.replaceChildren(); showSpot(); } }, 'Or use the middle of the map'), found);
+  const saveIt = () => {
+    const name = title.value.trim(), e = emo.value.trim();
+    msg.hidden = true;
+    if (!name) { msg.textContent = 'Give it a title first.'; msg.hidden = false; title.focus(); return; }
+    if (!at) { msg.textContent = 'Find where it is, or use the middle of the map.'; msg.hidden = false; where.focus(); return; }
+    const extra = { own: 1, img: null, notes: note.value.trim(), ...(e && /\p{Extended_Pictographic}/u.test(e) ? { emo: e, emoBy: 'me' } : {}) };
+    close();
+    chooseDay({ name, address: at.label === 'The middle of the map' || at.label === 'The spot you tapped' ? '' : at.label, lat: at.lat, lon: at.lon, cat: '', own: 1, extra }, () => { drawPlaces(); focus([at.lat, at.lon], Math.max(map.getZoom(), 16)); });
+  };
+  a.classList.add('setup');
+  a.replaceChildren(el('h3', {}, 'Add your own place'), el('p', { class: 'sub' }, 'For things a map search does not know, like a pop-up, a market stall or a meeting point.'),
+    el('label', { class: 'field' }, 'Title', title), el('div', { class: 'field' }, 'Where it is', spot, whereBox),
+    el('div', { class: 'field' }, 'Emoji on the map', quick, emo), el('label', { class: 'field' }, 'Note', note), msg,
+    el('button', { type: 'button', class: 'btn primary block', onclick: saveIt }, 'Save place'), el('button', { type: 'button', class: 'btn block', onclick: close }, 'Cancel'));
+  showSpot();
+  a.hidden = false; sc.hidden = false; sc.onclick = close; setupOpen = false;
+  setTimeout(() => title.focus(), 50);
 }
 
 /* ---------- DETAIL ---------- */
@@ -1726,8 +1791,11 @@ async function openDetail(id, refresh) {
       same.length > 1 ? el('div', { class: 'two' },
         el('button', { type: 'button', class: 'btn', disabled: same[0] === p, onclick: () => move(-1) }, 'Move earlier'),
         el('button', { type: 'button', class: 'btn', disabled: same[same.length - 1] === p, onclick: () => move(1) }, 'Move later')) : null,
+      el('label', { class: 'field' }, 'Title', el('input', { type: 'text', maxlength: '80', value: p.name, 'aria-label': 'Title', onchange: e => { const v = e.target.value.trim(); if (!v) { e.target.value = p.name; return; } p.name = v; save(); drawPlaces(); openDetail(p.id, true); } })),
       el('label', { class: 'field' }, 'Category', el('select', { onchange: e => { if (e.target.value) { p.tag = e.target.value; p.tagBy = 'me'; } else { delete p.tag; delete p.tagBy; } save(); drawPlaces(); } },
         el('option', { value: '', selected: !p.tag }, `Automatic (${GROUPS[groupOf({ ...p, tag: '' })][1]})`), Object.entries(GROUPS).map(([k, v]) => el('option', { value: k, selected: p.tag === k }, `${v[0]} ${v[1]}`)))),
+      el('label', { class: 'field' }, 'Emoji on the map', el('input', { type: 'text', maxlength: '8', placeholder: emojiOf({ ...p, emo: '' }), value: p.emo || '', 'aria-label': 'Emoji on the map',
+        onchange: e => { const v = e.target.value.trim(); if (v && /\p{Extended_Pictographic}/u.test(v)) { p.emo = v; p.emoBy = 'me'; } else { delete p.emo; delete p.emoBy; e.target.value = ''; } save(); drawPlaces(); } })),
       el('label', { class: 'field' }, 'Notes', notes)));
   [...box.childNodes].forEach(n => { if (n.nodeType === 3) n.remove(); }); // empty slots
   const gi = gInfoBox(p); if (gi) (box.querySelector('.blurb') || box.querySelector('.dtitle')).after(gi);
@@ -2056,6 +2124,7 @@ function showGate(on) {
   const g = $('#gate');
   if (!g || g.hidden === !on) return;
   g.hidden = !on;
+  if (!on) setupSoon(4000);
   g.replaceChildren(...(on ? [el('div', { class: 'gate-in' },
     el('div', { class: 'gate-brand' }, el('img', { class: 'gate-logo', src: 'icon.svg', alt: '', width: '76', height: '76' }), el('h1', {}, 'Trailhead'),
       el('p', {}, 'Plan your days, see what is near you, and get there the easy way.')),
@@ -2434,7 +2503,8 @@ async function mapInfo(ll) {
     hrs ? el('span', { class: 'sub' }, hrs) : null, tmp.g.sum ? el('span', { class: 'sub' }, tmp.g.sum) : null,
     el('div', { class: 'two' }, el('button', { type: 'button', class: 'btn primary', onclick: () => keep(null) }, ic('heart'), 'Wishlist'),
       el('button', { type: 'button', class: 'btn', disabled: !days.length, onclick: () => actionSheet(`Add ${tmp.name} to…`, days.map(d => ({ icon: 'calendar', label: dayLabel(d), fn: () => keep(d) }))) }, ic('calendar'), 'Add to day')),
-    tmp.g.url ? el('a', { class: 'link', href: tmp.g.url, target: '_blank', rel: 'noopener' }, 'Open in Google Maps') : null);
+    tmp.g.url ? el('a', { class: 'link', href: tmp.g.url, target: '_blank', rel: 'noopener' }, 'Open in Google Maps') : null,
+    el('button', { type: 'button', class: 'link', onclick: () => { map.closePopup(); ownPlace({ lat: ll.lat, lon: ll.lng, near: `Near ${tmp.name}` }); } }, 'Add my own place here'));
   [...box.childNodes].forEach(n => { if (n.nodeType === 3) n.remove(); });
   L.popup({ maxWidth: 280, minWidth: 240, className: 'mapinfo-pop', autoPanPaddingTopLeft: [20, 90] }).setLatLng([at.lat, at.lon]).setContent(box).openOn(map);
 }
@@ -2541,6 +2611,48 @@ function notifyCard() {
   return el('div', { class: 'card form' }, el('div', { class: 'h-row' }, el('h3', { class: 'sec' }, 'Notifications'), state), ...body);
 }
 
+/* ---------- one-time prompt: put the app on the phone and turn on notifications ---------- */
+let installEvt = null, setupT = 0;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; setupSoon(1500); });
+window.addEventListener('appinstalled', () => { installEvt = null; try { localStorage.setItem('trailhead.installed', '1'); } catch (e) {} if (setupOpen) setupPrompt(true); });
+const ANDROID = /Android/.test(navigator.userAgent);
+let setupOpen = false;
+function setupNeeds() {
+  let done = false; try { done = !!localStorage.getItem('trailhead.installed'); } catch (e) {}
+  const install = !INSTALLED && !done && (installEvt || IOS || ANDROID);
+  const has = 'Notification' in window;
+  return { install: !!install, notif: has && Notification.permission === 'default', notifLater: !has && IOS && !INSTALLED };
+}
+function setupMemo() { try { return JSON.parse(localStorage.getItem('trailhead.setupAsk')) || { n: 0, t: 0 }; } catch (e) { return { n: 0, t: 0 }; } }
+function setupSoon(ms) { clearTimeout(setupT); setupT = setTimeout(() => setupPrompt(false), ms); }
+// asks at most three times, a few days apart, and never while something else is open
+function setupPrompt(force) {
+  const a = $('#actionSheet'), sc = $('#scrim'), g = $('#gate');
+  const need = setupNeeds();
+  const close = later => { setupOpen = false; a.hidden = true; sc.hidden = true; a.classList.remove('setup');
+    if (later) { const m = setupMemo(); try { localStorage.setItem('trailhead.setupAsk', JSON.stringify({ n: m.n + 1, t: Date.now() })); } catch (e) {} } };
+  if (!need.install && !need.notif) { if (setupOpen) { close(false); toast('You are all set'); } return; }
+  if (!force) {
+    const m = setupMemo();
+    if (m.n >= 3 || Date.now() - m.t < 3 * 864e5) return;
+    if ((g && !g.hidden) || !a.hidden || !$('#aiPanel').hidden || typing()) return;
+  }
+  const step = (icon, title, text, extra) => el('div', { class: 'setup-step' }, el('div', { class: 'setup-ic' }, ic(icon)), el('div', {}, el('b', {}, title), el('p', {}, text), extra));
+  const kids = [el('h3', {}, 'Take Trailhead with you'), el('p', { class: 'sub' }, 'Two quick steps so your trip is one tap away and you hear when a saved place is close.')];
+  if (need.install) {
+    kids.push(step('download', 'Add it to your home screen', 'Opens full screen like a normal app, and your saved maps work offline.',
+      installEvt ? el('button', { type: 'button', class: 'btn primary block', onclick: async () => { const e = installEvt; installEvt = null; try { e.prompt(); const c = await e.userChoice; if (c && c.outcome === 'accepted') { try { localStorage.setItem('trailhead.installed', '1'); } catch (x) {} } } catch (x) {} setupPrompt(true); } }, 'Install the app')
+        : el('ol', { class: 'steps' }, IOS ? [el('li', {}, 'Tap the Share button in Safari.'), el('li', {}, 'Choose Add to Home Screen.'), el('li', {}, 'Open Trailhead from your home screen.')]
+          : [el('li', {}, 'Open the browser menu (three dots).'), el('li', {}, 'Choose Install app or Add to Home screen.')])));
+  }
+  if (need.notif) kids.push(step('bell', 'Turn on notifications', 'Get a heads up when you are near a place on your plan or wishlist.',
+    el('button', { type: 'button', class: 'btn primary block', onclick: async () => { await askNotify(); setupPrompt(true); } }, 'Turn on notifications')));
+  else if (need.notifLater) kids.push(step('bell', 'Notifications', 'On iPhone these can be turned on once Trailhead is on your home screen. We will ask then.'));
+  kids.push(el('button', { type: 'button', class: 'btn block', onclick: () => close(true) }, 'Not now'));
+  a.classList.add('setup'); a.replaceChildren(...kids);
+  a.hidden = false; sc.hidden = false; sc.onclick = () => close(true); setupOpen = true;
+}
+
 /* ---------- backup + sample ---------- */
 function exportBackup() {
   const a = el('a', { href: URL.createObjectURL(new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' })), download: 'new-york-trip.json' });
@@ -2604,6 +2716,7 @@ autoReady = true; autoBaseline(); sharedReady = true; sharedLast = S.shared ? JS
 go('today');
 drawFriends();
 fitAll();
+setupSoon(5000);
 setInterval(() => { if (tab === 'today') rerender(); setSyncLine(); }, 60000);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
