@@ -289,7 +289,8 @@ let baseLayer = null, osmFallback = false, baseSeq = 0;
 async function setBase() {
   const seq = ++baseSeq, dark = darkMQ.matches;
   let gs = null;
-  if (gOn('tiles')) { try { gs = await gTileSession(dark); } catch (e) { G.tiles = false; console.warn(`Google map unavailable (${e.message}), using the free map`); } }
+  // without signal, use the free map: its tiles are the ones saved for offline use
+  if (gOn('tiles') && navigator.onLine) { try { gs = await gTileSession(dark); } catch (e) { G.tiles = false; console.warn(`Google map unavailable (${e.message}), using the free map`); } }
   if (seq !== baseSeq) return; // a newer call is already drawing
   if (baseLayer) baseLayer.remove();
   $('#map').classList.toggle('osm-fallback', osmFallback && !gs);
@@ -308,6 +309,8 @@ async function setBase() {
 }
 setBase();
 darkMQ.addEventListener('change', setBase);
+addEventListener('offline', () => { setBase(); toast('You are offline. Showing your saved plan and map.'); });
+addEventListener('online', () => { setBase(); });
 const layers = { places: L.layerGroup().addTo(map), near: L.layerGroup().addTo(map), route: L.layerGroup().addTo(map), friends: L.layerGroup().addTo(map), live: L.layerGroup().addTo(map) };
 let meMarker = null, meCircle = null;
 const escTxt = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -955,6 +958,60 @@ async function optimizeDay(day, profile, quiet) {
   if (!usedReal) console.info('Best order used straight-line distances (routing server unavailable).');
 }
 
+/* ---------- offline ----------
+   The plan already lives on the device. "Save for offline" also keeps the map around the hotel and the stops (free
+   CARTO/OpenStreetMap tiles, a small area only, as their terms ask) and copies of booking files. sw.js serves them
+   when there is no signal. */
+const OFF_CACHE = 'trailhead-offline', OFF_MAX = 260;
+const offInfo = () => { try { return JSON.parse(localStorage.getItem('trailhead.offline')) || null; } catch (e) { return null; } };
+const offlineFile = async path => { try { return await (await caches.open(OFF_CACHE)).match(`/offline-file/${path}`); } catch (e) { return null; } };
+function offlineTiles() {
+  const pts = [S.hotel, ...S.places.filter(p => p.type !== 'break')].filter(p => p && p.lat != null);
+  if (!pts.length) return [];
+  const pad = 0.006; // roughly 600 m around everything
+  const b = { n: Math.max(...pts.map(p => p.lat)) + pad, s: Math.min(...pts.map(p => p.lat)) - pad, e: Math.max(...pts.map(p => p.lon)) + pad, w: Math.min(...pts.map(p => p.lon)) - pad };
+  const tx = (lon, z) => Math.floor((lon + 180) / 360 * 2 ** z), ty = (lat, z) => Math.floor((1 - Math.log(Math.tan(lat * Math.PI / 180) + 1 / Math.cos(lat * Math.PI / 180)) / Math.PI) / 2 * 2 ** z);
+  const at = z => { const out = []; for (let x = tx(b.w, z); x <= tx(b.e, z); x++) for (let y = ty(b.n, z); y <= ty(b.s, z); y++) out.push([z, x, y]); return out; };
+  let list = [];
+  for (let z = 12; z <= 16; z++) { const more = at(z); if (list.length + more.length > OFF_MAX) break; list = list.concat(more); } // most detail that fits
+  return list;
+}
+async function saveOffline(status) {
+  if (!('caches' in window)) { toast('This browser cannot save for offline use'); return; }
+  const say = t => { if (status) status.textContent = t; };
+  const cache = await caches.open(OFF_CACHE), style = darkMQ.matches ? 'dark_all' : 'rastertiles/voyager';
+  const tiles = offlineTiles(); let got = 0, files = 0;
+  for (let i = 0; i < tiles.length; i += 6) {
+    await Promise.all(tiles.slice(i, i + 6).map(async ([z, x, y]) => {
+      const u = `https://a.basemaps.cartocdn.com/${style}/${z}/${x}/${y}.png`;
+      try { const r = await fetch(u, { mode: 'cors' }); if (r.ok) { await cache.put(u, r); got++; } } catch (e) { /* skip this tile */ }
+    }));
+    say(`Saving the map… ${Math.min(i + 6, tiles.length)} of ${tiles.length}`);
+  }
+  const withFiles = S.places.filter(p => p.file && p.file.path);
+  for (const p of withFiles) {
+    try {
+      say(`Saving booking files… ${files + 1} of ${withFiles.length}`);
+      const { data } = await sb.storage.from(BUCKET).createSignedUrl(p.file.path, 300);
+      const r = data?.signedUrl ? await fetch(data.signedUrl) : null;
+      if (r && r.ok) { await cache.put(`/offline-file/${p.file.path}`, new Response(await r.blob(), { headers: { 'Content-Type': r.headers.get('Content-Type') || 'application/octet-stream' } })); files++; }
+    } catch (e) { /* skip this file */ }
+  }
+  try { localStorage.setItem('trailhead.offline', JSON.stringify({ t: Date.now(), tiles: got, files, trip: S.trip.name || '' })); } catch (e) { /* full */ }
+  toast(got || files ? 'Saved for offline use' : 'Could not save. Check your connection.'); rerender();
+}
+async function clearOffline() { try { await caches.delete(OFF_CACHE); localStorage.removeItem('trailhead.offline'); } catch (e) { /* nothing saved */ } toast('Offline copy removed'); rerender(); }
+function offlineCard() {
+  const info = offInfo(), status = el('p', { class: 'sub' }, info
+    ? `Saved ${ago(info.t)}: your plan, ${info.tiles} map ${info.tiles === 1 ? 'piece' : 'pieces'}${info.files ? ` and ${info.files} booking ${info.files === 1 ? 'file' : 'files'}` : ''}. Save again after you change the trip.`
+    : 'Your plan is always kept on this device. Saving also keeps the map around your hotel and stops, and your booking files, for when there is no signal.');
+  const can = !!(S.hotel || S.places.length);
+  return el('div', { class: 'card form' }, el('h3', { class: 'sec' }, 'Use without signal'), status,
+    el('div', { class: 'two' }, el('button', { type: 'button', class: 'btn primary', disabled: !can || !navigator.onLine, onclick: e => { e.currentTarget.disabled = true; saveOffline(status); } }, ic('download'), info ? 'Save again' : 'Save for offline'),
+      el('button', { type: 'button', class: 'btn', disabled: !info, onclick: clearOffline }, 'Remove')),
+    can ? null : el('p', { class: 'sub' }, 'Add your hotel or a few places first.'));
+}
+
 /* ---------- budget ----------
    Spending is logged in whatever currency was paid and shown in the home currency (rates: frankfurter, free, no key). */
 const CURS = ['USD', 'CAD', 'EUR', 'GBP', 'MXN', 'JPY', 'AUD', 'NZD', 'CHF', 'SEK', 'NOK', 'DKK', 'PLN', 'CZK', 'TRY', 'AED', 'INR', 'CNY', 'KRW', 'THB', 'SGD', 'HKD', 'BRL', 'ZAR'];
@@ -1345,8 +1402,14 @@ const BUCKET = 'trip-bookings';
 function dropFile(f) { if (sb && user && f?.path) sb.storage.from(BUCKET).remove([f.path]).catch(() => {}); }
 async function openFile(f) {
   const w = window.open('', '_blank'); // opened now so the browser does not block it after the wait
-  const { data, error } = await sb.storage.from(BUCKET).createSignedUrl(f.path, 600);
-  if (error || !data?.signedUrl) { w?.close(); toast('Could not open the file. Check your connection.'); return; }
+  let data = null, error = null;
+  try { ({ data, error } = navigator.onLine ? await sb.storage.from(BUCKET).createSignedUrl(f.path, 600) : { error: true }); } catch (e) { error = e; }
+  if (error || !data?.signedUrl) {
+    // no signal: use the copy saved for offline, if there is one
+    const hit = await offlineFile(f.path);
+    if (hit) { const u = URL.createObjectURL(await hit.blob()); if (w) w.location = u; else location.href = u; return; }
+    w?.close(); toast('Could not open the file. Check your connection.'); return;
+  }
   if (w) w.location = data.signedUrl; else location.href = data.signedUrl;
 }
 function bookingBox(p) {
@@ -1866,7 +1929,7 @@ function renderMe() {
       el('label', { class: 'btn filebtn' }, ic('upload'), 'Import', importIn)),
     el('div', { class: 'two' }, el('button', { type: 'button', class: 'btn', onclick: loadSample }, ic('sparkle'), 'Sample trip'), reset));
 
-  box.replaceChildren(...[el('h2', { class: 'title' }, 'Your trip'), accountCard(), tripForm, share, regionCard(), alerts, notif, events, data].filter(Boolean));
+  box.replaceChildren(...[el('h2', { class: 'title' }, 'Your trip'), accountCard(), tripForm, share, regionCard(), offlineCard(), alerts, notif, events, data].filter(Boolean));
 }
 function friendList() {
   return el('div', { class: 'list' }, shownFriends().map(fr => el('div', { class: 'row' },
