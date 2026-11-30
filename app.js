@@ -2299,7 +2299,7 @@ function friendList() {
 }
 
 /* ---------- trip group: live location, visible only to people in the same group ---------- */
-let group = null, members = [], groupErr = '', groupT = null, sharing = false, lastSent = null;
+let group = null, members = [], groupErr = '', groupT = null, sharing = false, lastSent = null, shareSeen = null;
 const shownFriends = () => members.filter(m => !m.me && m.sharing && m.lat != null).map(m => { const t = Date.parse(m.at) || Date.now(); return { name: m.name, lat: m.lat, lon: m.lon, t, stale: Date.now() - t > 5 * 60000 }; });
 /* ---------- shared plan ("Plan together") ----------
    With the switch on, the trip, hotel, places, day times and expenses live in one copy for the whole group
@@ -2378,6 +2378,17 @@ async function loadGroup(quiet) {
   if (error) { groupErr = /does not exist|not find|PGRST202/i.test(error.message + error.code) ? 'setup' : 'offline'; if (!quiet) rerender(); return; }
   const before = JSON.stringify([group, members]);
   groupErr = ''; applyGroup(data);
+  // tell this person when someone in their group starts sharing their location (never on the first look after opening)
+  const now = {}; members.forEach(m => { if (!m.me) now[m.id] = !!(m.sharing && m.lat != null); });
+  if (shareSeen && group && S.settings.alerts) {
+    const started = members.filter(m => !m.me && now[m.id] && shareSeen[m.id] === false);
+    if (started.length) {
+      const names = started.map(m => cap(m.name)), title = names.length === 1 ? `${names[0]} is sharing their location` : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} are sharing their location`;
+      toast(title); if ('vibrate' in navigator) navigator.vibrate(80);
+      notify(title, { body: `Open Trailhead to see where ${names.length === 1 ? 'they are' : 'everyone is'} on the map.`, tag: 'share-' + started[0].id });
+    }
+  }
+  shareSeen = group ? now : null;
   if (S.shared && !group) { S.shared = false; save(); } // left or removed from the group: keep a private copy
   if (S.shared) pullShared();
   if (sharing && watchId == null) startLocation(); // keep sharing after a reload
@@ -2385,7 +2396,8 @@ async function loadGroup(quiet) {
 }
 function groupPolling() {
   clearInterval(groupT); groupT = null;
-  if (sb && user) groupT = setInterval(() => { if (!document.hidden && (group || live)) loadGroup(true); }, 12000);
+  if (sb && user) groupT = setInterval(() => { const bg = document.hidden; // in the background keep looking only if a notification could be shown
+    if ((!bg && (group || live)) || (bg && group && S.settings.alerts && 'Notification' in window && Notification.permission === 'granted')) loadGroup(true); }, 12000);
 }
 async function groupCall(fn, args, okMsg) {
   const { data, error } = await sb.rpc(fn, args);
