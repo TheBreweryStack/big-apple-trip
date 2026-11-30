@@ -761,7 +761,9 @@ function renderPlan() {
     firstDay ? el('p', { class: 'sub' }, 'Travelling in that day? Put the time you expect to arrive after your flight, train or drive. The day is planned from then.') : null,
     lastDay ? el('label', { class: 'field' }, 'I have to leave for home by', endIn) : null,
     lastDay && mustGo && doneAt && stops.length && doneAt > mustGo ? el('p', { class: 'err' }, `This plan finishes around ${fmtTime(doneAt)}, after you need to leave at ${fmtTime(mustGo)}. Drop a stop or start earlier.`) : null,
-    el('label', { class: 'switch' }, 'Order my day automatically', autoIn)));
+    el('label', { class: 'switch' }, 'Order my day automatically', autoIn),
+    el('div', { class: 'two' }, el('button', { type: 'button', class: 'btn', onclick: planTripMenu }, ic('sparkle'), 'Plan my whole trip'),
+      el('button', { type: 'button', class: 'btn', disabled: !tripUndo, onclick: undoPlanTrip }, 'Undo'))));
   if (aiCard(selDay)) kids.push(aiCard(selDay));
   if (stops.length >= 2) kids.push(el('div', { class: 'two' },
     el('button', { type: 'button', class: 'btn primary', onclick: () => optimizeMenu(selDay) }, ic('sparkle'), 'Best order'),
@@ -1205,6 +1207,75 @@ function autoCheck() {
     }, 700);
   });
 }
+/* ---------- plan the whole trip ----------
+   Spreads places over the days so each day stays in one part of town: days are seeded from what is already fixed on
+   them (or from places far apart), every place goes to the nearest day that still has time for it, and what does not
+   fit stays on the wishlist. Confirmed bookings never change day. Each day is then put in order as usual. */
+let tripUndo = null;
+function planTripMenu() {
+  const wish = S.places.filter(p => !p.day && !p.done && p.type !== 'break').length;
+  actionSheet('Plan my whole trip', [
+    { icon: 'heart', label: `Fit my wishlist into the days (${wish} ${wish === 1 ? 'place' : 'places'})`, fn: () => planTrip(false) },
+    { icon: 'sparkle', label: 'Start over: spread everything across the days', fn: () => planTrip(true) },
+    { icon: 'compass', label: 'Suggest popular and viral places first', fn: () => { exploreCat = 'ideas'; go('explore'); findNearby(); } }
+  ]);
+}
+async function planTrip(all) {
+  const days = tripDays(); if (!days.length) return toast('Add your trip dates first');
+  const real = S.places.filter(p => p.type !== 'break' && !p.done && p.lat != null);
+  const fixed = p => !!p.day && days.includes(p.day) && (!all || isBooked(p));
+  const flex = real.filter(p => !fixed(p));
+  if (!flex.length) return toast('Nothing to plan. Add places to your wishlist first.');
+  tripUndo = JSON.stringify(S.places);
+  toast('Planning your whole trip…');
+  // minutes available per day: from the start time to 9 PM (or the time you must leave), minus what is fixed there
+  const cost = p => (p.dwell || (isBooked(p) ? DWELL_BOOKED : DWELL)) + 20;
+  const room = {}, cen = {};
+  days.forEach(d => {
+    const from = toMin((S.dayStart || {})[d] || '09:00'), to = toMin((S.dayEnd || {})[d] || '21:00');
+    const here = real.filter(p => fixed(p) && p.day === d);
+    room[d] = Math.max(0, to - from) - here.reduce((s, p) => s + cost(p), 0);
+    if (here.length) cen[d] = { lat: here.reduce((s, p) => s + p.lat, 0) / here.length, lon: here.reduce((s, p) => s + p.lon, 0) / here.length };
+  });
+  // empty days start from places that are far from every other day's centre
+  days.filter(d => !cen[d]).forEach(d => {
+    const taken = Object.values(cen), H = hotelPt();
+    const pick = flex.slice().sort((x, y) => (taken.length ? Math.min(...taken.map(c => haversine(c, y))) - Math.min(...taken.map(c => haversine(c, x))) : (H ? haversine(H, y) - haversine(H, x) : 0)))[0];
+    cen[d] = { lat: pick.lat, lon: pick.lon };
+  });
+  let assign = new Map();
+  for (let round = 0; round < 8; round++) {
+    const left = { ...room }; assign = new Map();
+    // places with one clearly nearest day choose first
+    const order = flex.map(p => { const ds = days.map(d => haversine(cen[d], p)).sort((x, y) => x - y); return { p, gap: (ds[1] ?? ds[0] * 2) - ds[0] }; }).sort((x, y) => y.gap - x.gap);
+    for (const { p } of order) {
+      const d = days.filter(x => left[x] >= cost(p)).sort((x, y) => haversine(cen[x], p) - haversine(cen[y], p))[0];
+      if (d) { assign.set(p, d); left[d] -= cost(p); }
+    }
+    days.forEach(d => { // move each day's centre to the middle of its places
+      const here = real.filter(p => (fixed(p) && p.day === d) || assign.get(p) === d);
+      if (here.length) cen[d] = { lat: here.reduce((s, p) => s + p.lat, 0) / here.length, lon: here.reduce((s, p) => s + p.lon, 0) / here.length };
+    });
+  }
+  let placed = 0, leftOver = 0;
+  flex.forEach(p => { const d = assign.get(p); if (d) { if (p.day !== d) p.time = ''; p.day = d; placed++; } else { p.day = null; p.time = ''; leftOver++; } });
+  if (all) S.places = S.places.filter(p => p.type !== 'break'); // hotel breaks belonged to the old plan
+  days.forEach(d => { autoSig[d] = daySig(d); }); // each day is planned once, just below
+  save(); rerender();
+  for (const d of days) {
+    if (!dayStops(d).length) continue;
+    if (aiOn() && dayStops(d).some(p => !p.dwell)) await aiDay(d, true);
+    try { await optimizeDay(d, S.settings.autoMode || 'foot', true); } catch (e) { /* keep the order it has */ }
+  }
+  if (tab === 'plan') { renderPlan(); drawDayRoute(); }
+  toast(`Planned ${placed} ${placed === 1 ? 'place' : 'places'} across ${days.length} ${days.length === 1 ? 'day' : 'days'}` + (leftOver ? `. ${leftOver} did not fit and ${leftOver === 1 ? 'stays' : 'stay'} on your wishlist.` : ''));
+}
+function undoPlanTrip() {
+  if (!tripUndo) return;
+  S.places = JSON.parse(tripUndo); tripUndo = null;
+  autoBaseline(); save(); rerender(); if (tab === 'plan') drawDayRoute(); drawPlaces(); toast('Back to how it was');
+}
+
 /* ---------- AI helper (Gemini through /api/ai; the key never reaches the browser) ----------
    It does not choose the order. It tells the planner how long each stop takes and what part of the day suits it,
    and the route planner above does the rest. */
@@ -1634,6 +1705,7 @@ async function openDetail(id, refresh) {
 
 /* ---------- EXPLORE (Overpass + events) ---------- */
 const CATS = {
+  ideas: ['For you', 'sparkle', null],
   sights: ['Sights', 'landmark', ['nwr["tourism"~"attraction|museum|gallery|viewpoint|artwork"]', 'nwr["historic"~"monument|memorial"]']],
   food: ['Food', 'food', ['nwr["amenity"~"restaurant|fast_food"]']],
   coffee: ['Coffee', 'coffee', ['nwr["amenity"="cafe"]']],
@@ -1654,6 +1726,7 @@ function renderExplore() {
 async function findNearby() {
   exploreRan = true;
   if (exploreCat === 'events') return findEvents();
+  if (exploreCat === 'ideas') return findIdeas();
   const out = $('#exploreOut'); if (!out) return;
   const o = nearOrigin();
   if (!o) { out.replaceChildren(el('div', { class: 'empty' }, el('div', { class: 'big' }, ic('compass')), el('h3', {}, 'Where are you?'), el('p', { class: 'sub' }, 'Turn on location with the arrow button at the top, or add your hotel in Trip, to see what is close by.'))); return; }
@@ -1710,6 +1783,54 @@ async function nearbyPlaces(cat, o) {
     } catch (e) { last = e; }
   }
   throw last;
+}
+/* "For you": popular and viral places for the destination, suggested by the AI helper. Every suggestion is looked up
+   on the map before it is shown, so a made-up or closed place does not get through. */
+const ideasCache = {};
+async function findIdeas(again) {
+  const out = $('#exploreOut'); if (!out) return;
+  layers.near.clearLayers();
+  const note = (icon, h, t) => out.replaceChildren(el('div', { class: 'empty' }, el('div', { class: 'big' }, ic(icon)), el('h3', {}, h), el('p', { class: 'sub' }, t)));
+  if (!aiOn()) return note('sparkle', 'Ideas for your trip', 'Sign in to get popular and viral places picked for where you are going.');
+  if (!S.trip.name && !S.hotel) return note('sparkle', 'Where are you going?', 'Add your trip name or hotel in Trip, and the helper suggests places for that city.');
+  const k = bannerKey();
+  const show = list => {
+    const TAG = { viral: 'Viral', food: 'Food favourite', local: 'Local pick', classic: 'Classic' };
+    out.replaceChildren(resultList(list.map(r => ({ ...r, address: [TAG[r.tag], r.why].filter(Boolean).join(' · ') })), ''),
+      el('button', { type: 'button', class: 'btn block', onclick: () => findIdeas(true) }, ic('sparkle'), 'More ideas'),
+      el('p', { class: 'sub', style: 'font-size:12px' }, 'Suggested by AI and checked against the map. Popularity changes, so check details before you go.'));
+    list.forEach(r => L.circleMarker([r.lat, r.lon], { radius: 7, color: '#fff', weight: 2, fillColor: '#1f9d6b', fillOpacity: 1 }).bindTooltip(escTxt(r.name)).addTo(layers.near));
+  };
+  if (ideasCache[k] && !again) return show(ideasCache[k]);
+  out.replaceChildren(el('div', { class: 'spin' }, 'Finding popular and viral places…'));
+  try {
+    const { data } = await sb.auth.getSession(); const tok = data.session?.access_token;
+    const have = S.places.filter(p => p.type !== 'break').map(p => p.name).concat((ideasCache[k] || []).map(r => r.name));
+    const when = S.trip.start ? dt(S.trip.start).toLocaleDateString('en', { month: 'long' }) : '';
+    const place = [S.trip.name, S.hotel ? `hotel: ${S.hotel.name}, ${S.hotel.address || ''}` : ''].filter(Boolean).join('. ');
+    const r = await fetch('api/ai', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok || ''}` }, body: JSON.stringify({ suggest: { place, when, have } }) });
+    if (!r.ok) return note('sparkle', 'Not right now', r.status === 429 ? 'The AI helper has reached its free limit for now. Try again in a little while.' : 'The AI helper is not available right now.');
+    const j = await r.json(), near = anchorPt(), found = [];
+    for (const sug of (j.places || [])) {
+      if (exploreCat !== 'ideas' || !out.isConnected) return;
+      try {
+        let hit = null;
+        if (gOn('places')) {
+          gCount('details');
+          const g = ((await gFetch('https://places.googleapis.com/v1/places:searchText', { mask: 'places.id,places.displayName,places.location,places.shortFormattedAddress,places.types',
+            body: { textQuery: `${sug.name} ${j.city || ''}`.trim(), maxResultCount: 1, ...(near ? { locationBias: { circle: { center: gLL(near), radius: 30000 } } } : {}) } })).places || [])[0];
+          if (g && g.location) hit = { gid: g.id, name: g.displayName?.text || sug.name, lat: g.location.latitude, lon: g.location.longitude, cat: gCat(g.types) };
+        } else {
+          const f = (await searchPlaces(`${sug.name} ${j.city || ''}`.trim()))[0];
+          if (f) hit = { name: sug.name, lat: f.lat, lon: f.lon, cat: sug.kind };
+        }
+        if (hit && (!near || haversine(near, hit) < 60000)) { found.push({ ...hit, cat: hit.cat || sug.kind, tag: sug.tag, why: sug.why }); out.replaceChildren(el('div', { class: 'spin' }, `Checking places on the map… ${found.length}`)); }
+      } catch (e) { /* skip this one */ }
+    }
+    if (!found.length) return note('sparkle', 'No ideas this time', 'Nothing could be confirmed on the map. Try again in a moment.');
+    ideasCache[k] = again ? (ideasCache[k] || []).concat(found) : found;
+    show(ideasCache[k]);
+  } catch (e) { note('sparkle', 'Not right now', 'The AI helper is not available right now.'); }
 }
 async function findEvents() {
   const out = $('#exploreOut'); if (!out) return;
