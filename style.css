@@ -439,3 +439,11 @@ body.live .aifab{bottom:calc(168px + env(safe-area-inset-bottom,0px))}
 
 .sub.who{font-weight:700;opacity:.9}
 .stop .sub.who{color:var(--accent)}
+
+.stop[data-id]{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;cursor:grab}
+.stop[data-id] img{-webkit-user-drag:none;pointer-events:none}
+.timeline.dragging .stop{transition:transform .18s var(--ease)}
+.timeline.dragging .leg,.timeline.dragging .hotelrow{opacity:.25}
+.timeline.dragging .stop.drag{transition:none;z-index:5;position:relative;cursor:grabbing}
+.timeline.dragging .stop.drag .scard{box-shadow:0 14px 34px rgba(12,14,20,.28);background:var(--sheet)}
+.draghint{text-align:center;margin-top:14px;font-size:12.5px}

@@ -442,6 +442,7 @@ function setSnap(s, animate = true) {
   };
   const move = e => {
     if (!active) return;
+    if (planDragging) { active = false; return; } // a stop is being dragged: the sheet stays put
     const dy = e.clientY - startY;
     if (!moved && Math.abs(dy) < 6) return;
     if (!moved) { moved = true; sheet.classList.add('dragging'); try { e.target.setPointerCapture?.(e.pointerId); } catch (_) {} }
@@ -791,7 +792,7 @@ function renderPlan() {
   items.forEach(p => {
     if (p.type === 'break') {
       if (prev && prev !== H) { tl.append(leg(prev, H)); total += haversine(prev, H); }
-      tl.append(el('button', { type: 'button', class: 'stop brk', onclick: () => breakMenu(p) },
+      tl.append(el('button', { type: 'button', class: 'stop brk', 'data-id': p.id, onclick: () => breakMenu(p) },
         el('div', { class: 'rail' }, el('span', { class: 'num' }, ic('bed'))),
         el('div', { class: 'scard' }, el('div', { class: 'photo', style: `--g:${look('hotel')[1]}` }, ic('bed')),
           el('div', {}, p.time ? el('div', { class: 'time' }, fmtTime(p.time)) : null, el('h4', {}, 'Break at the hotel'), el('div', { class: 'sub' }, p.notes || 'Rest, change, recharge')))));
@@ -799,13 +800,14 @@ function renderPlan() {
     }
     wantPhoto(p); n++;
     if (prev) { tl.append(leg(prev, p)); total += haversine(prev, p); }
-    tl.append(el('button', { type: 'button', class: 'stop' + (p.done ? ' done' : ''), onclick: () => openDetail(p.id) },
+    tl.append(el('button', { type: 'button', class: 'stop' + (p.done ? ' done' : ''), 'data-id': p.id, onclick: () => openDetail(p.id) },
       el('div', { class: 'rail' }, el('span', { class: 'num' }, p.done ? '✓' : n)),
       el('div', { class: 'scard' }, photoEl(p), el('div', {}, p.time ? el('div', { class: 'time' }, fmtTime(p.time), p.booked ? el('span', { class: 'bk' }, p.guests ? `Booked · ${p.guests}` : 'Booked') : null) : p.booked ? el('div', { class: 'time' }, el('span', { class: 'bk' }, 'Booked, no time yet')) : null, el('h4', {}, p.name), el('div', { class: 'sub' }, p.notes || p.aiNote || p.blurb || p.address || ''), p.dwell && aiOn() ? el('div', { class: 'sub stay' }, `About ${fmtDur(p.dwell * 60)} here`) : null, byText(p) ? el('div', { class: 'sub who' }, byText(p)) : null,
         p.time && closedAt(p, selDay, toMin(p.time)) ? el('div', { class: 'sub closed' }, `Looks closed at ${fmtTime(p.time)} (${closedAt(p, selDay, toMin(p.time))})`) : null))));
     prev = p;
   });
   if (H && prev && prev !== H) { tl.append(leg(prev, H)); total += haversine(prev, H); tl.append(hotelRow('Back to your hotel')); }
+  if (items.length > 1) { dragPlan(tl, selDay); tl.append(el('p', { class: 'sub draghint' }, 'Hold a stop and drag it to change the order.')); }
   const wishCount = S.places.filter(p => !p.day && !p.done).length;
   const kids = [head, planSeg('plan'), pills, el('div', { class: 'h-row' }, el('h3', { class: 'sec' }, dayLabel(selDay)),
     stops.length ? el('span', { class: 'sub', style: 'white-space:nowrap' }, `${fmtDist(total * GRID)} · ${fmtDur(walkSecs(total))} on foot`) : null)];
@@ -1247,6 +1249,79 @@ function closedAt(p, day, min) {
   return p.hours.some(([od]) => od === dow) ? 'already closed by then' : 'closed that day';
 }
 let planDay = null; // the day being planned, so the planner can avoid closed hours
+
+/* ---------- drag to reorder the day ----------
+   Touch: press and hold a stop, then drag. Mouse: just drag. The order chosen by hand is kept and the times are
+   worked out again around it (same as Move earlier / Move later). */
+var dragAt = 0, planDragging = false;
+function dragPlan(tl, day) {
+  let st = null;
+  const body = tl.closest('.sheet-body') || document.scrollingElement;
+  const begin = () => {
+    st.on = true; planDragging = true; st.els = [...tl.querySelectorAll('.stop[data-id]')]; st.from = st.to = st.els.indexOf(st.el);
+    st.mids = st.els.map(e => { const r = e.getBoundingClientRect(); return r.top + r.height / 2; });
+    st.h = st.el.offsetHeight + 40; st.s0 = body.scrollTop;
+    tl.classList.add('dragging'); st.el.classList.add('drag');
+    try { st.el.setPointerCapture(st.pid); } catch (e) {}
+    if ('vibrate' in navigator) navigator.vibrate(15);
+    st.auto = setInterval(() => { // scroll the list when the finger is near its top or bottom edge
+      const r = body.getBoundingClientRect ? body.getBoundingClientRect() : { top: 0, bottom: innerHeight };
+      const top = Math.max(r.top, 0) + 70, bot = Math.min(r.bottom, innerHeight) - 110;
+      const v = st.cy < top ? -10 : st.cy > bot ? 10 : 0;
+      if (v) { body.scrollTop += v; place(); }
+    }, 16);
+  };
+  const place = () => {
+    const dy = st.cy - st.y + (body.scrollTop - st.s0);
+    st.el.style.transform = `translateY(${dy}px) scale(1.02)`;
+    const c = st.mids[st.from] + dy;
+    st.to = st.mids.filter((m, i) => i !== st.from && m < c).length;
+    st.els.forEach((e, i) => { if (i === st.from) return; e.style.transform = st.from < st.to && i > st.from && i <= st.to ? `translateY(${-st.h}px)` : st.to < st.from && i >= st.to && i < st.from ? `translateY(${st.h}px)` : ''; });
+  };
+  const move = e => {
+    if (!st || e.pointerId !== st.pid) return;
+    st.cy = e.clientY;
+    if (!st.on) {
+      const d = Math.hypot(e.clientX - st.x, e.clientY - st.y);
+      if (st.touch) { if (d > 10) stop(false); return; } // moved before the hold finished: that is a scroll
+      if (d < 6) return;
+      begin();
+    }
+    e.preventDefault(); place();
+  };
+  const stop = commit => {
+    if (!st) return;
+    clearTimeout(st.hold); clearInterval(st.auto);
+    removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', cancel);
+    const s = st; st = null;
+    if (!s.on) return;
+    planDragging = false;
+    dragAt = Date.now();
+    tl.classList.remove('dragging'); s.el.classList.remove('drag'); s.els.forEach(e => { e.style.transform = ''; });
+    if (!commit || s.to === s.from) return;
+    const ids = s.els.map(e => e.dataset.id); ids.splice(s.to, 0, ids.splice(s.from, 1)[0]);
+    const byId = new Map(S.places.map(p => [p.id, p]));
+    const slots = S.places.map((p, i) => (p.day === day ? i : -1)).filter(i => i >= 0);
+    if (slots.length !== ids.length || ids.some(id => !byId.has(id))) return; // the plan changed underneath (a friend edited): leave it
+    slots.forEach((slot, i) => { S.places[slot] = byId.get(ids[i]); });
+    if (!S.dayHand) S.dayHand = {}; S.dayHand[day] = 1;
+    save(); renderPlan(); drawDayRoute();
+    if (autoOn() || dayStops(day).some(x => x.time)) optimizeDay(day, S.settings.autoMode || 'foot', true).catch(() => {});
+  };
+  const up = e => { if (st && e.pointerId === st.pid) stop(true); };
+  const cancel = e => { if (st && e.pointerId === st.pid) stop(false); };
+  tl.addEventListener('pointerdown', e => {
+    const el2 = e.target.closest('.stop[data-id]');
+    if (!el2 || st || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    st = { el: el2, pid: e.pointerId, x: e.clientX, y: e.clientY, cy: e.clientY, touch: e.pointerType !== 'mouse', on: false };
+    if (st.touch) st.hold = setTimeout(() => { if (st && !st.on) { begin(); place(); } }, 320);
+    addEventListener('pointermove', move, { passive: false }); addEventListener('pointerup', up); addEventListener('pointercancel', cancel);
+  });
+  // once a drag has started the page must not scroll under the finger
+  tl.addEventListener('touchmove', e => { if (st && st.on) e.preventDefault(); }, { passive: false });
+  tl.addEventListener('contextmenu', e => { if (st || Date.now() - dragAt < 600) e.preventDefault(); });
+  tl.addEventListener('click', e => { if (Date.now() - dragAt < 350) { e.stopPropagation(); e.preventDefault(); } }, true);
+}
 
 /* ---------- automatic planning ----------
    Whenever what is on a day changes (a stop added, moved in, removed, a booking or the start time edited), the day is
