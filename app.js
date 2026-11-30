@@ -908,7 +908,7 @@ const BEST_WIN = { morning: [0, 12 * 60], midday: [11 * 60, 14 * 60], afternoon:
 /* Order one stretch of the day (between hotel visits). Confirmed bookings are fixed points in time order; the other
    stops are slotted in where they add the least travel without making you late for a booking, then each gap is
    untangled with 2-opt. m is the travel matrix in seconds, node 0 is the hotel when there is one. */
-function planSegment(seg, m, hasHotel, clock0) {
+function planSegment(seg, m, hasHotel, clock0, keep) {
   const node = p => seg.indexOf(p) + (hasHotel ? 1 : 0);
   const anchors = seg.filter(isBooked).sort((x, y) => x.time.localeCompare(y.time));
   const flex = seg.filter(p => !isBooked(p));
@@ -925,6 +925,7 @@ function planSegment(seg, m, hasHotel, clock0) {
     return { arr, late, off, end: t + (hasHotel ? travel(prev, 0) : 0) };
   };
   const dist = seq => { let c = 0, prev = hasHotel ? 0 : null; for (const p of seq) { c += travel(prev, node(p)); prev = node(p); } return c + (hasHotel ? travel(prev, 0) : 0); };
+  if (keep) return { seq: seg.slice(), ...sim(seg) }; // order set by hand: only work out the times
   let seq = anchors.slice();
   // place far-away stops first so the cheap ones fill in around them
   const base = hasHotel ? 0 : (anchors[0] ? node(anchors[0]) : null);
@@ -959,6 +960,9 @@ async function optimizeDay(day, profile, quiet) {
   const anyBooked = items.some(isBooked), ds = (S.dayStart || {})[day];
   // with a start time (or in automatic mode) every stop gets an arrival time, not just days with bookings
   const timed = anyBooked || !!ds || !!quiet;
+  // a day the person put in order by hand keeps that order when it is re-timed on its own; asking for the best order resets it
+  if (!quiet && S.dayHand) delete S.dayHand[day];
+  const hand = !!(quiet && S.dayHand && S.dayHand[day]);
   const orderBefore = items.map(p => p.id).join();
   if (!quiet) toast(anyBooked ? 'Planning around your bookings…' : 'Finding the shortest route…');
   await Promise.all(items.slice(0, 12).map(fetchHours)); // so the plan can steer around closed hours
@@ -987,7 +991,7 @@ async function optimizeDay(day, profile, quiet) {
       }
     } else {
       const { m, real } = await costMatrix(pts, profile); usedReal = usedReal && real;
-      const r = planSegment(seg, m, !!H, clock);
+      const r = planSegment(seg, m, !!H, clock, hand);
       newSegs.push(r.seq);
       r.seq.forEach((p, i) => {
         if (isBooked(p)) { const late = Math.round(r.arr[i] - toMin(p.time)); if (late > 5) lateFor.push({ p, late }); }
@@ -1015,7 +1019,9 @@ async function optimizeDay(day, profile, quiet) {
     else if (slotsT.length) timesOk = realOrder.filter(p => p.time).every((p, i, a) => i === 0 || p.time >= a[i - 1].time);
   }
   autoSig[day] = daySig(day); // this plan is the answer for the day as it stands
-  save(); if (!quiet) { renderPlan(); drawDayRoute(); } else if (!selectedId) { rerender(); if (tab === 'plan') drawDayRoute(); } drawPlaces();
+  save(); if (!quiet) { renderPlan(); drawDayRoute(); } else if (!selectedId) { rerender(); if (tab === 'plan') drawDayRoute(); }
+  else { const open = S.places.find(x => x.id === selectedId); if (open && open.day === day && !typing() && !document.querySelector('[data-screen=detail]').hidden) openDetail(selectedId, true); } // the open place shows its new time
+  drawPlaces();
   if (quiet) {
     if (lateFor.length) toast(`Tight day: you would reach ${lateFor[0].p.name} about ${lateFor[0].late} min after your booking.`);
     else if (ordered.map(p => p.id).join() !== orderBefore) toast(`${dayLabel(day)} reordered for the shortest route`);
@@ -1289,6 +1295,7 @@ async function planTrip(all) {
   const flex = real.filter(p => !fixed(p));
   if (!flex.length) return toast('Nothing to plan. Add places to your wishlist first.');
   tripUndo = JSON.stringify(S.places);
+  if (all) S.dayHand = {}; // starting over also drops orders set by hand
   toast('Planning your whole trip…');
   // minutes available per day: from the start time to 9 PM (or the time you must leave), minus what is fixed there
   const cost = p => (p.dwell || (isBooked(p) ? DWELL_BOOKED : DWELL)) + 20;
@@ -1764,14 +1771,18 @@ async function openDetail(id, refresh) {
     p.cat ? el('span', { class: 'tag' }, p.cat.replace(/_/g, ' ')) : null,
     byText(p) ? el('span', { class: 'tag who' }, ic('user'), byText(p)) : null);
   const modes = el('div', { class: 'modes' });
-  const daySel = el('select', { onchange: e => { p.day = e.target.value || null; save(); rerender(); } },
+  const daySel = el('select', { onchange: e => { p.day = e.target.value || null; if (!isBooked(p)) p.time = ''; // the old day's time means nothing on the new day
+    save(); rerender(); openDetail(p.id, true); } },
     el('option', { value: '' }, 'Wishlist, any day'), days.map(d => el('option', { value: d }, dayLabel(d))));
   daySel.value = p.day || '';
   const time = el('input', { type: 'time', value: p.time || '', onchange: e => { p.time = e.target.value; save(); rerender(); } });
   const notes = el('textarea', { placeholder: 'Tickets, opening hours, who recommended it…' }); notes.value = p.notes || '';
   notes.addEventListener('change', () => { p.notes = notes.value; save(); });
   const same = p.day ? dayStops(p.day) : [];
-  const move = dir => { const all = S.places, i = all.indexOf(p), sib = same[same.indexOf(p) + dir]; if (!sib) return; const j = all.indexOf(sib); [all[i], all[j]] = [all[j], all[i]]; save(); rerender(); };
+  const move = dir => { const all = S.places, i = all.indexOf(p), sib = same[same.indexOf(p) + dir]; if (!sib) return; const j = all.indexOf(sib); [all[i], all[j]] = [all[j], all[i]];
+    if (!S.dayHand) S.dayHand = {}; S.dayHand[p.day] = 1; save(); rerender();
+    // keep the order chosen by hand and work the times out again around it
+    if (autoOn() || dayStops(p.day).some(x => x.time)) optimizeDay(p.day, S.settings.autoMode || 'foot', true).then(() => { if (selectedId === p.id) openDetail(p.id, true); }).catch(() => {}); };
   const del = el('button', { type: 'button', class: 'act', onclick: e => {
     const b = e.currentTarget;
     if (b.dataset.armed) { if (p.file) dropFile(p.file); S.places = S.places.filter(x => x !== p); delete S.alerted[p.id]; save(); go(prevTab); toast('Removed'); drawPlaces(); return; }
@@ -2307,12 +2318,12 @@ const shownFriends = () => members.filter(m => !m.me && m.sharing && m.lat != nu
    the two are merged (their plan, plus whatever was added here) and sent again. Settings and past trips stay personal. */
 var sharedReady = false; // set at start-up, like autoReady
 let sharedT = null, sharedLast = '', sharedBusy = false;
-const sharedDoc = () => ({ trip: { name: S.trip.name, start: S.trip.start, end: S.trip.end }, hotel: S.hotel, places: S.places, expenses: S.expenses || [], dayStart: S.dayStart || {}, dayEnd: S.dayEnd || {} });
+const sharedDoc = () => ({ trip: { name: S.trip.name, start: S.trip.start, end: S.trip.end }, hotel: S.hotel, places: S.places, expenses: S.expenses || [], dayStart: S.dayStart || {}, dayEnd: S.dayEnd || {}, dayHand: S.dayHand || {} });
 const sharedIds = d => [...(d.places || []), ...(d.expenses || [])].map(x => x.id);
 const typing = () => !!document.activeElement?.matches?.('input,textarea,select');
 function applyShared(d, rev) {
   S.trip = { name: '', start: '', end: '', ...(d.trip || {}), askedOn: S.trip.askedOn };
-  S.hotel = d.hotel || null; S.places = d.places || []; S.expenses = d.expenses || []; S.dayStart = d.dayStart || {}; S.dayEnd = d.dayEnd || {};
+  S.hotel = d.hotel || null; S.places = d.places || []; S.expenses = d.expenses || []; S.dayStart = d.dayStart || {}; S.dayEnd = d.dayEnd || {}; S.dayHand = d.dayHand || {};
   S.sharedRev = rev; S.sharedIds = sharedIds(d); sharedLast = JSON.stringify(sharedDoc());
   save(true); queueSync();
   if (!typing()) { rerender(); if (tab === 'plan' && !selectedId) drawDayRoute(); if (!document.querySelector('[data-screen=budget]').hidden) renderBudget(); }
