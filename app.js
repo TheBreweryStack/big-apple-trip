@@ -336,11 +336,51 @@ function focus(ll, z = map.getZoom()) {
   const pt = map.project(ll, z).subtract([cx - W / 2, cy - H / 2]);
   map.setView(map.unproject(pt, z), z);
 }
+/* Categories for saved places: an emoji and a name. Worked out from the kind of place, refined by the AI helper
+   (which knows, say, which spots are Christmas ones), and the person can always pick their own. */
+const GROUPS = { xmas: ['🎄', 'Christmas'], food: ['🍽️', 'Food'], coffee: ['☕', 'Coffee and sweets'], drinks: ['🍸', 'Drinks'], sights: ['🏛️', 'Sights'], views: ['🌆', 'Views'],
+  shop: ['🛍️', 'Shopping'], nature: ['🌳', 'Parks and outdoors'], shows: ['🎭', 'Shows and fun'], other: ['📍', 'Other'] };
+function groupOf(p) {
+  if (p.tag && GROUPS[p.tag]) return p.tag;
+  const n = `${p.name} ${p.notes || ''}`.toLowerCase(), c = `${p.cat || ''} ${(p.g && p.g.type) || ''}`.toLowerCase();
+  if (/christmas|xmas|holiday (market|lights|train|show)|santa|winter village|ice rink|ice skating|nutcracker|tree lighting/.test(n)) return 'xmas';
+  if (/cafe|coffee|bakery|dessert|ice cream|donut|pastry|tea house|chocolate/.test(c)) return 'coffee';
+  if (/\bbar\b|pub|night ?club|cocktail|brewery|wine|lounge/.test(c)) return 'drinks';
+  if (/restaurant|food|pizza|meal|deli|diner|steak|sushi|burger|ramen|bistro|eatery/.test(c)) return 'food';
+  if (/observation|viewpoint|scenic|lookout/.test(c + ' ' + n)) return 'views';
+  if (/shop|store|mall|boutique|clothing|market|outlet|book/.test(c)) return 'shop';
+  if (/park|garden|nature|zoo|beach|trail|hiking/.test(c)) return 'nature';
+  if (/theat|cinema|stadium|arena|amusement|event|bowling|comedy|concert|casino|aquarium/.test(c)) return 'shows';
+  if (/museum|gallery|attraction|landmark|monument|memorial|historic|church|cathedral|bridge|artwork|tourist|sculpture|plaza|square/.test(c)) return 'sights';
+  return 'other';
+}
+const emojiOf = p => GROUPS[groupOf(p)][0];
+let sortBusy = false;
+// ask the AI helper once for every wishlist place it has not looked at yet
+async function aiSort(quiet) {
+  const todo = S.places.filter(p => p.type !== 'break' && !p.tag && !p.tagTried).slice(0, 80);
+  if (sortBusy || !aiOn() || !todo.length) return;
+  sortBusy = true;
+  try {
+    const { data } = await sb.auth.getSession(); const tok = data.session?.access_token;
+    const r = await fetch('api/ai', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok || ''}` },
+      body: JSON.stringify({ sort: { trip: [S.trip.name, S.hotel ? S.hotel.address : ''].filter(Boolean).join(', '), when: S.trip.start ? dt(S.trip.start).toLocaleDateString('en', { month: 'long' }) : '',
+        groups: Object.entries(GROUPS).map(([key, v]) => ({ key, label: v[1] })), places: todo.map(p => ({ id: p.id, name: p.name, kind: [p.cat, p.g && p.g.type].filter(Boolean).join(', ') })) } }) });
+    if (r.ok) {
+      const j = await r.json();
+      (j.items || []).forEach(x => { const p = S.places.find(y => y.id === x.id); if (p && !p.tag && GROUPS[x.group]) { p.tag = x.group; p.tagBy = 'ai'; } });
+      todo.forEach(p => { p.tagTried = 1; });
+      save(); if (!typing()) rerender(); drawPlaces();
+      if (!quiet) toast('Wishlist sorted');
+    } else if (!quiet) toast(r.status === 429 ? 'The AI helper is at its free limit. Try again in a bit.' : 'The AI helper is not available right now');
+  } catch (e) { /* offline: the built-in guess stays */ }
+  sortBusy = false;
+}
 function drawPlaces() {
   layers.places.clearLayers();
   if (S.hotel) L.marker([S.hotel.lat, S.hotel.lon], { icon: pinIcon('hotel', '⌂'), zIndexOffset: 500 }).bindTooltip(escTxt(S.hotel.name || 'Hotel')).addTo(layers.places);
   realPlaces().forEach(p => {
-    const n = p.day ? dayStops(p.day).indexOf(p) + 1 : '♥';
+    const n = p.day ? dayStops(p.day).indexOf(p) + 1 : emojiOf(p); // wishlist pins show their category
     const cls = (p.done ? 'done' : p.day ? '' : 'wish') + (p.id === selectedId ? ' sel' : '');
     L.marker([p.lat, p.lon], { icon: pinIcon(cls, p.done ? '✓' : n), zIndexOffset: p.id === selectedId ? 900 : 0 })
       .bindTooltip(escTxt(p.name)).on('click', () => openDetail(p.id)).addTo(layers.places);
@@ -704,7 +744,7 @@ function pcard(p, o) {
   wantPhoto(p);
   const ph = photoEl(p);
   if (o) ph.append(el('span', { class: 'dist' }, `${fmtDist(haversine(o, p))}`));
-  if (!p.day) ph.append(el('span', { class: 'heart' }, ic('heart')));
+  if (!p.day) ph.append(el('span', { class: 'heart emo' }, emojiOf(p)));
   return el('button', { type: 'button', class: 'pcard' + (p.done ? ' done' : ''), onclick: () => openDetail(p.id) }, ph,
     el('div', { class: 'pbody' }, el('h4', {}, p.name), el('span', { class: 'sub' }, p.done ? 'Visited' : (gLine(p) || p.blurb || p.address || p.cat || ''))));
 }
@@ -1444,8 +1484,17 @@ function renderWish() {
         el('button', { type: 'button', class: 'btn', onclick: () => { go('explore'); findNearby(); } }, 'Explore'))));
     return;
   }
-  box.replaceChildren(head, planSeg('wish'), el('div', { class: 'grid2' }, items.map(p => pcard(p, o))));
+  aiSort(true);
+  const counts = {}; items.forEach(p => { const g = groupOf(p); counts[g] = (counts[g] || 0) + 1; });
+  const keys = Object.keys(GROUPS).filter(k => counts[k]);
+  if (wishFilter !== 'all' && !counts[wishFilter]) wishFilter = 'all';
+  const chip = (k, label) => el('button', { type: 'button', class: 'chip', 'aria-pressed': String(wishFilter === k), onclick: () => { wishFilter = k; renderWish(); } }, label);
+  const chips = el('div', { class: 'chips' }, chip('all', `All ${items.length}`), keys.map(k => chip(k, `${GROUPS[k][0]} ${GROUPS[k][1]} ${counts[k]}`)));
+  const shown = wishFilter === 'all' ? keys : [wishFilter];
+  box.replaceChildren(head, planSeg('wish'), chips, ...shown.flatMap(k => [
+    el('h3', { class: 'sec' }, `${GROUPS[k][0]} ${GROUPS[k][1]}`), el('div', { class: 'grid2' }, items.filter(p => groupOf(p) === k).map(p => pcard(p, o)))]));
 }
+let wishFilter = 'all';
 
 /* ---------- SEARCH ---------- */
 const POPULAR = [
@@ -1677,6 +1726,8 @@ async function openDetail(id, refresh) {
       same.length > 1 ? el('div', { class: 'two' },
         el('button', { type: 'button', class: 'btn', disabled: same[0] === p, onclick: () => move(-1) }, 'Move earlier'),
         el('button', { type: 'button', class: 'btn', disabled: same[same.length - 1] === p, onclick: () => move(1) }, 'Move later')) : null,
+      el('label', { class: 'field' }, 'Category', el('select', { onchange: e => { if (e.target.value) { p.tag = e.target.value; p.tagBy = 'me'; } else { delete p.tag; delete p.tagBy; } save(); drawPlaces(); } },
+        el('option', { value: '', selected: !p.tag }, `Automatic (${GROUPS[groupOf({ ...p, tag: '' })][1]})`), Object.entries(GROUPS).map(([k, v]) => el('option', { value: k, selected: p.tag === k }, `${v[0]} ${v[1]}`)))),
       el('label', { class: 'field' }, 'Notes', notes)));
   [...box.childNodes].forEach(n => { if (n.nodeType === 3) n.remove(); }); // empty slots
   const gi = gInfoBox(p); if (gi) (box.querySelector('.blurb') || box.querySelector('.dtitle')).after(gi);

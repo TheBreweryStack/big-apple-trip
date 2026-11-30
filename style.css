@@ -412,3 +412,7 @@ body.live .aifab{bottom:calc(168px + env(safe-area-inset-bottom,0px))}
 .hero>.herobtn{border-radius:50%;display:grid;place-items:center;position:absolute;top:14px;right:14px;width:38px;height:38px;background:rgba(255,255,255,.22);color:#fff;border:0;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
 .hero>.herobtn .ic{width:18px;height:18px}
 .hero .credit{position:absolute;right:14px;bottom:8px;font-size:10.5px;opacity:.75}
+.pin.wish{background:#fff;border-color:#6d4aff}
+.pin.wish b{font-size:17px;line-height:1}
+.pin.wish.sel{border-color:#0c0e14}
+.heart.emo{font-size:16px;line-height:1}
