@@ -394,3 +394,20 @@ body.live .aifab{bottom:calc(168px + env(safe-area-inset-bottom,0px))}
 .sub.closed{font-weight:700;color:var(--danger,#e5484d)}
 .budgetcard{width:100%;border:0;text-align:left;font:inherit;color:inherit;cursor:pointer}
 .chips.wrap .chip[aria-pressed=false]{opacity:.5}
+.ginfo{display:flex;flex-direction:column;gap:8px;padding:14px 16px}
+.ginfo .chips .btn{min-height:40px;padding:0 12px;font-size:14px;text-decoration:none}
+.ginfo .chips .btn .ic{width:17px;height:17px}
+.mapinfo-pop .leaflet-popup-content-wrapper{background:var(--sheet);color:var(--ink);border-radius:20px;box-shadow:0 14px 40px rgba(12,14,20,.35)}
+.mapinfo-pop .leaflet-popup-tip{background:var(--sheet)}
+.mapinfo-pop .leaflet-popup-content{margin:12px;font:inherit}
+.mapinfo{display:flex;flex-direction:column;gap:6px;font-size:14px}
+.mapinfo img{width:100%;height:120px;object-fit:cover;border-radius:14px}
+.mapinfo b{font-size:16px}
+.mapinfo .two{margin-top:6px}
+.mapinfo .btn{min-height:42px;padding:0 10px;font-size:14px}
+.mapinfo a.link{text-align:center;padding-top:4px}
+.hero.has-img{background-size:cover;background-position:center}
+.hero.has-img::before,.hero.has-img::after{display:none}
+.hero{position:relative}
+.herobtn{border-radius:50%;display:grid;place-items:center;position:absolute;top:14px;right:14px;width:38px;height:38px;background:rgba(255,255,255,.22);color:#fff;border:0;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+.herobtn .ic{width:18px;height:18px}

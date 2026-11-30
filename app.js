@@ -45,6 +45,8 @@ const P = {
   logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9',
   pin: 'M12 21s-7-6.2-7-12a7 7 0 0 1 14 0c0 5.8-7 12-7 12zM12 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
   clock: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2',
+  phone: 'M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z',
+  globe: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18',
   nav: 'M3 11l18-8-8 18-2-8z',
   copy: 'M9 9h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2zM5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1',
   ticket: 'M3 9V7a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v2a3 3 0 0 0 0 6v2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-2a3 3 0 0 0 0-6zM14 6v12',
@@ -83,9 +85,10 @@ function look(cat = '') {
 function photoEl(p, cls = '') {
   const [i, g] = look(p.cat);
   const d = el('div', { class: 'photo ' + cls, style: `--g:${g}` }, ic(i));
-  if (p.img && /^https:\/\/upload\.wikimedia\.org\//.test(p.img)) {
-    const im = el('img', { src: p.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
-    im.addEventListener('error', () => im.remove());
+  const gi = p.gimg && /^https:\/\/[a-z0-9.-]+\.(googleusercontent|ggpht)\.com\//.test(p.gimg);
+  if (gi || (p.img && /^https:\/\/upload\.wikimedia\.org\//.test(p.img))) {
+    const im = el('img', { src: gi ? p.gimg : p.img, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
+    im.addEventListener('error', () => { im.remove(); if (gi) { delete p.gimg; p.gAt = 0; } }); // an expired Google link is looked up again next time
     d.append(im);
   }
   return d;
@@ -465,7 +468,7 @@ function chooseDay(r, after) {
 
 /* ---------- photos from Wikipedia (free, no key) ---------- */
 const photoQueue = []; let photoBusy = false;
-function wantPhoto(p) { if (p.img === undefined && !photoQueue.includes(p)) { photoQueue.push(p); pumpPhotos(); } }
+function wantPhoto(p) { wantInfo(p); if (p.img === undefined && !photoQueue.includes(p)) { photoQueue.push(p); pumpPhotos(); } }
 async function pumpPhotos() {
   if (photoBusy || !photoQueue.length) return;
   photoBusy = true;
@@ -649,7 +652,10 @@ function renderToday() {
   if (days.length) meta.append(el('span', {}, `${shortDate(days[0])} – ${shortDate(days[days.length - 1])} · ${days.length} days`));
   if (S.hotel) meta.append(el('span', {}, S.hotel.name));
   if (homeTime()) meta.append(el('span', {}, homeTime()));
+  loadBanner();
+  if (bannerUrl && bannerFor === bannerKey()) { hero.innerHTML = ''; hero.classList.add('has-img'); hero.style.backgroundImage = `linear-gradient(180deg,rgba(8,12,16,.12) 0%,rgba(8,12,16,.72) 100%),url("${bannerUrl}")`; }
   hero.append(el('div', { class: 'eyebrow' }, st.label), el('h2', {}, S.trip.name || 'Your trip'), meta);
+  if (aiImage && aiOn()) hero.append(el('button', { type: 'button', class: 'roundbtn herobtn', 'aria-label': 'Make a new banner picture', title: 'New banner picture', onclick: () => makeBanner(false) }, ic('sparkle')));
 
   const planned = realPlaces().filter(p => p.day).length, wish = S.places.filter(p => !p.day && !p.done).length, done = S.places.filter(p => p.done).length;
   const stat = (n, l) => el('div', { class: 'stat' }, el('b', {}, n), el('span', {}, l));
@@ -699,7 +705,7 @@ function pcard(p, o) {
   if (o) ph.append(el('span', { class: 'dist' }, `${fmtDist(haversine(o, p))}`));
   if (!p.day) ph.append(el('span', { class: 'heart' }, ic('heart')));
   return el('button', { type: 'button', class: 'pcard' + (p.done ? ' done' : ''), onclick: () => openDetail(p.id) }, ph,
-    el('div', { class: 'pbody' }, el('h4', {}, p.name), el('span', { class: 'sub' }, p.done ? 'Visited' : (p.blurb || p.address || p.cat || ''))));
+    el('div', { class: 'pbody' }, el('h4', {}, p.name), el('span', { class: 'sub' }, p.done ? 'Visited' : (gLine(p) || p.blurb || p.address || p.cat || ''))));
 }
 
 /* ---------- PLAN ---------- */
@@ -1095,23 +1101,69 @@ function renderBudget() {
 
 /* ---------- opening hours (Google Places; skipped quietly without a key) ----------
    p.hours is a list of [openDay, openMinute, closeDay, closeMinute] (Sunday = 0), 'always', or absent when unknown. */
+const G_INFO = ['id', 'displayName', 'location', 'formattedAddress', 'primaryTypeDisplayName', 'types', 'rating', 'userRatingCount', 'priceLevel', 'regularOpeningHours', 'nationalPhoneNumber', 'websiteUri', 'googleMapsUri', 'editorialSummary', 'photos'];
+const G_PRICE = { PRICE_LEVEL_INEXPENSIVE: 1, PRICE_LEVEL_MODERATE: 2, PRICE_LEVEL_EXPENSIVE: 3, PRICE_LEVEL_VERY_EXPENSIVE: 4 };
+// copy what Google knows about a place onto ours: hours, rating, price, phone, website, a short description, a photo
+function gApply(p, j) {
+  if (j.id) p.gid = j.id;
+  p.gAt = p.hoursAt = Date.now();
+  const per = (j.regularOpeningHours && j.regularOpeningHours.periods) || [];
+  if (!per.length) delete p.hours;
+  else if (per.length === 1 && !per[0].close) p.hours = 'always';
+  else p.hours = per.filter(x => x.open && x.close).map(x => [x.open.day, x.open.hour * 60 + (x.open.minute || 0), x.close.day, x.close.hour * 60 + (x.close.minute || 0)]);
+  const ph = (j.photos || [])[0];
+  p.g = { rating: j.rating || 0, n: j.userRatingCount || 0, price: G_PRICE[j.priceLevel] || 0, phone: j.nationalPhoneNumber || '', web: j.websiteUri || '', url: j.googleMapsUri || '',
+    sum: j.editorialSummary?.text || '', type: j.primaryTypeDisplayName?.text || '', ph: ph ? ph.name : '', by: ph?.authorAttributions?.[0]?.displayName || '' };
+  if (!p.address && j.formattedAddress) p.address = j.formattedAddress.replace(/,? ?(USA|United States)$/, '');
+  if (!p.cat && j.types) p.cat = gCat(j.types);
+  delete p.gimg;
+}
+async function gPhoto(p) {
+  if (!p.g || !p.g.ph || p.gimg) return;
+  try { gCount('photos'); p.gimg = (await gFetch(`https://places.googleapis.com/v1/${p.g.ph}/media?maxWidthPx=800&skipHttpRedirect=true`)).photoUri || ''; } catch (e) { /* no photo this time */ }
+}
+// looked up once per place and refreshed monthly (photo links do not last forever)
 async function fetchHours(p) {
-  if (!G.key || !G.places || p.type === 'break' || (p.hoursAt && Date.now() - p.hoursAt < 30 * 864e5)) return;
+  if (!G.key || !G.places || p.type === 'break' || (p.gAt && Date.now() - p.gAt < 30 * 864e5)) return;
   try {
     gCount('hours');
-    let h;
-    if (p.gid) h = (await gFetch(`https://places.googleapis.com/v1/places/${encodeURIComponent(p.gid)}`, { mask: 'regularOpeningHours' })).regularOpeningHours;
-    else {
-      const j = await gFetch('https://places.googleapis.com/v1/places:searchText', { mask: 'places.id,places.regularOpeningHours',
-        body: { textQuery: p.name, maxResultCount: 1, locationBias: { circle: { center: gLL(p), radius: 300 } } } });
-      const hit = (j.places || [])[0]; if (hit) { p.gid = hit.id; h = hit.regularOpeningHours; }
-    }
-    p.hoursAt = Date.now();
-    const per = (h && h.periods) || [];
-    if (!per.length) delete p.hours;
-    else if (per.length === 1 && !per[0].close) p.hours = 'always';
-    else p.hours = per.filter(x => x.open && x.close).map(x => [x.open.day, x.open.hour * 60 + (x.open.minute || 0), x.close.day, x.close.hour * 60 + (x.close.minute || 0)]);
+    let j = null;
+    if (p.gid) j = await gFetch(`https://places.googleapis.com/v1/places/${encodeURIComponent(p.gid)}`, { mask: G_INFO.join() });
+    else j = ((await gFetch('https://places.googleapis.com/v1/places:searchText', { mask: G_INFO.map(f => 'places.' + f).join(),
+      body: { textQuery: p.name, maxResultCount: 1, locationBias: { circle: { center: gLL(p), radius: 300 } } } })).places || [])[0];
+    if (j && (!j.location || haversine(p, { lat: j.location.latitude, lon: j.location.longitude }) < 600)) { gApply(p, j); await gPhoto(p); }
+    else p.gAt = p.hoursAt = Date.now(); // nothing matched: do not keep asking
   } catch (e) { gFail('places', e); }
+}
+const infoQueue = []; let infoBusy = false, infoDone = 0;
+function wantInfo(p) { if (G.key && G.places && p.type !== 'break' && !(p.gAt && Date.now() - p.gAt < 30 * 864e5) && !infoQueue.includes(p)) { infoQueue.push(p); pumpInfo(); } }
+async function pumpInfo() {
+  if (infoBusy || !infoQueue.length) return;
+  infoBusy = true;
+  const p = infoQueue.shift();
+  await fetchHours(p); infoDone++;
+  infoBusy = false;
+  if (!infoQueue.length || infoDone % 4 === 0) { save(); if (!typing()) rerender(); }
+  setTimeout(pumpInfo, 200);
+}
+const stars = g => (g && g.rating ? `★ ${g.rating.toFixed(1)}${g.n ? ` (${g.n >= 1000 ? Math.round(g.n / 100) / 10 + 'k' : g.n})` : ''}` : '');
+const gLine = p => (p.g ? [stars(p.g), p.g.price ? '$'.repeat(p.g.price) : '', p.g.type].filter(Boolean).join(' · ') : '');
+// today's opening hours as text, e.g. "Open today 10:00 AM – 6:00 PM"
+function hoursLine(p, day) {
+  if (p.hours === 'always') return 'Open 24 hours';
+  if (!Array.isArray(p.hours)) return '';
+  const d = day ? dt(day) : new Date(), dow = d.getDay(), label = day ? d.toLocaleDateString(undefined, { weekday: 'long' }) : 'today';
+  const spans = p.hours.filter(h => h[0] === dow).sort((x, y) => x[1] - y[1]).map(h => `${fmtTime(toHM(h[1]))} – ${fmtTime(toHM(h[3]))}`);
+  return spans.length ? `Open ${label} ${spans.join(', ')}` : `Closed ${label}`;
+}
+function gInfoBox(p) {
+  const g = p.g; if (!g) return null;
+  const line = gLine(p), hrs = hoursLine(p, p.day);
+  if (!line && !hrs && !g.sum && !g.phone && !g.web) return null;
+  const link = (href, icon, label) => el('a', { class: 'btn', href, target: '_blank', rel: 'noopener' }, ic(icon), label);
+  return el('div', { class: 'card form ginfo' }, line ? el('b', {}, line) : null, g.sum ? el('p', { class: 'sub' }, g.sum) : null, hrs ? el('p', { class: 'sub' }, hrs) : null,
+    el('div', { class: 'chips wrap' }, g.phone ? link(`tel:${g.phone.replace(/[^+\d]/g, '')}`, 'phone', g.phone) : null, g.web ? link(g.web, 'globe', 'Website') : null, g.url ? link(g.url, 'pin', 'Google Maps') : null),
+    el('p', { class: 'sub', style: 'font-size:11.5px' }, 'Details from Google'));
 }
 // null when unknown or open; otherwise a short reason it is closed at that minute of that day
 function closedAt(p, day, min) {
@@ -1155,9 +1207,49 @@ function autoCheck() {
 /* ---------- AI helper (Gemini through /api/ai; the key never reaches the browser) ----------
    It does not choose the order. It tells the planner how long each stop takes and what part of the day suits it,
    and the route planner above does the rest. */
-let aiReady = false;
+let aiReady = false, aiImage = false; // aiImage: the key also has a model that can draw the trip banner
 const aiOn = () => aiReady && !!user && S.settings.ai !== false;
-fetch('api/ai').then(r => r.json()).then(j => { aiReady = !!(j && j.ok); aiFabSync(); if (aiReady && tab === 'plan') rerender(); }).catch(() => {});
+fetch('api/ai').then(r => r.json()).then(j => { aiReady = !!(j && j.ok); aiImage = !!(j && j.ok && j.image); aiFabSync(); if (aiImage && tab === 'today') rerender(); if (aiReady && tab === 'plan') rerender(); }).catch(() => {});
+/* Trip banner drawn by the AI from the destination. Kept on this device only (it is a picture, too big for the saved trip). */
+const MEDIA = 'trailhead-media';
+const bannerKey = () => { const s = `${S.trip.name}|${S.hotel ? S.hotel.address || S.hotel.name : ''}`; let h = 0; for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h.toString(36); };
+let bannerUrl = null, bannerFor = '', bannerBusy = false;
+async function loadBanner() {
+  const k = bannerKey(); if (bannerFor === k) return;
+  bannerFor = k; bannerUrl = null;
+  try { const r = await (await caches.open(MEDIA)).match(`/banner/${k}`); if (r) { bannerUrl = URL.createObjectURL(await r.blob()); if (tab === 'today' && !selectedId) rerender(); return; } } catch (e) { /* no cache here */ }
+  let failed = ''; try { failed = localStorage.getItem('trailhead.bannerFail') || ''; } catch (e) { /* private mode */ }
+  if (aiImage && aiOn() && (S.trip.name || S.hotel) && failed !== k) makeBanner(true); // once per trip, on its own
+}
+async function makeBanner(quiet) {
+  if (bannerBusy || !sb) return;
+  const k = bannerKey(); bannerBusy = true;
+  if (!quiet) toast('Painting a banner for your trip…');
+  let err = 'failed';
+  try {
+    const { data } = await sb.auth.getSession(); const tok = data.session?.access_token;
+    const when = S.trip.start ? dt(S.trip.start).toLocaleDateString('en', { month: 'long' }) : '';
+    const place = [S.trip.name, S.hotel ? `hotel: ${S.hotel.name}, ${S.hotel.address || ''}` : ''].filter(Boolean).join('. ');
+    const r = await fetch('api/ai', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok || ''}` }, body: JSON.stringify({ banner: { place, when } }) });
+    const j = r.ok ? await r.json() : { error: r.status === 429 ? 'slow-down' : 'failed' };
+    if (j.image && /^data:image\//.test(j.image)) {
+      // shrink to banner size before keeping it
+      const im = new Image(); await new Promise((ok, no) => { im.onload = ok; im.onerror = no; im.src = j.image; });
+      const w = Math.min(1280, im.naturalWidth), h = Math.round(im.naturalHeight * w / im.naturalWidth), cv = Object.assign(document.createElement('canvas'), { width: w, height: h });
+      cv.getContext('2d').drawImage(im, 0, 0, w, h);
+      const blob = await new Promise(ok => cv.toBlob(ok, 'image/jpeg', 0.84));
+      try { await (await caches.open(MEDIA)).put(`/banner/${k}`, new Response(blob, { headers: { 'Content-Type': 'image/jpeg' } })); } catch (e) { /* shown for this visit only */ }
+      bannerUrl = URL.createObjectURL(blob); bannerFor = k; err = '';
+      if (tab === 'today' && !selectedId) rerender();
+      if (!quiet) toast('New banner ready');
+    } else err = j.error || 'failed';
+  } catch (e) { /* offline or blocked */ }
+  bannerBusy = false;
+  if (err) {
+    try { localStorage.setItem('trailhead.bannerFail', k); } catch (e) { /* private mode */ }
+    if (!quiet) toast(err === 'free-tier-limit' || err === 'slow-down' ? 'The picture maker is at its limit for now. Try again later.' : err === 'no-image-model' ? 'Your Gemini key cannot make pictures.' : 'Could not make a banner right now');
+  }
+}
 /* the floating AI button: a small chat about the trip. The conversation is kept only while the app is open. */
 const aiChat = [];
 let aiBusy = false;
@@ -1360,7 +1452,7 @@ function shortAddr(r) {
 }
 function addPlace(r, day) {
   if (S.places.some(p => Math.abs(p.lat - r.lat) < 1e-5 && Math.abs(p.lon - r.lon) < 1e-5)) { toast('Already on your list'); return; }
-  const p = { id: uid(), ...(r.gid ? { gid: r.gid } : {}), name: r.name, address: r.address || '', lat: r.lat, lon: r.lon, cat: r.cat || '', notes: '', time: '', day: day || null, done: false, added: Date.now() };
+  const p = { id: uid(), ...(r.gid ? { gid: r.gid } : {}), name: r.name, address: r.address || '', lat: r.lat, lon: r.lon, cat: r.cat || '', notes: '', time: '', day: day || null, done: false, added: Date.now(), ...(r.extra || {}) };
   S.places.push(p); save(); wantPhoto(p); rerender();
   toast(day ? `Added to ${dt(day).toLocaleDateString(undefined, { weekday: 'long' })}` : 'Added to your wishlist');
   return p;
@@ -1457,7 +1549,7 @@ async function openDetail(id, refresh) {
   const hero = el('div', { class: 'dhero' }, photoEl(p),
     el('button', { type: 'button', class: 'roundbtn l', 'aria-label': 'Back', onclick: () => go(prevTab) }, ic('back')),
     el('button', { type: 'button', class: 'roundbtn r', 'aria-label': 'Show on map', onclick: () => { focus([p.lat, p.lon], 16); setSnap('low'); } }, ic('pin')),
-    p.img ? el('span', { class: 'credit' }, 'Photo: Wikipedia') : null);
+    p.gimg ? el('span', { class: 'credit' }, p.g && p.g.by ? `Photo: ${p.g.by} via Google` : 'Photo: Google') : p.img ? el('span', { class: 'credit' }, 'Photo: Wikipedia') : null);
   const tags = el('div', { class: 'tags' },
     p.day ? el('span', { class: 'tag day' }, ic('calendar'), dt(p.day).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })) : el('span', { class: 'tag wish' }, ic('heart'), 'Wishlist'),
     p.time ? el('span', { class: 'tag' }, ic('clock'), fmtTime(p.time)) : null,
@@ -1497,6 +1589,8 @@ async function openDetail(id, refresh) {
         el('button', { type: 'button', class: 'btn', disabled: same[0] === p, onclick: () => move(-1) }, 'Move earlier'),
         el('button', { type: 'button', class: 'btn', disabled: same[same.length - 1] === p, onclick: () => move(1) }, 'Move later')) : null,
       el('label', { class: 'field' }, 'Notes', notes)));
+  [...box.childNodes].forEach(n => { if (n.nodeType === 3) n.remove(); }); // empty slots
+  const gi = gInfoBox(p); if (gi) (box.querySelector('.blurb') || box.querySelector('.dtitle')).after(gi);
   show('detail');
   if (!refresh) { body.scrollTop = 0; if (!DESKTOP() && snap !== 'full') setSnap('mid'); }
   drawPlaces();
@@ -1787,7 +1881,8 @@ const G_FREE = [
   ['nearby', 'Nearby places', 5000],
   ['routes', 'Walk and transit times', 10000],
   ['routes_pro', 'Drive times with traffic', 5000],
-  ['hours', 'Opening hours', 1000]
+  ['hours', 'Place details (hours, ratings)', 1000],
+  ['photos', 'Place photos', 1000]
 ];
 async function renderAdmin() {
   const box = document.querySelector('[data-screen=admin]');
@@ -2122,6 +2217,36 @@ function setLive(on) {
     loadGroup(true);
   } else { wakeLock?.release().catch(() => {}); wakeLock = null; setSnap('mid'); }
   drawLive();
+}
+/* Tap a shop, restaurant or sight on the map to see what Google knows about it (the map is a picture, so the app asks
+   Google what is at that spot). Only when zoomed in, and a double tap to zoom does not count. */
+let tapT = null;
+map.on('click', e => { clearTimeout(tapT); if (!gOn('places') || map.getZoom() < 15) return; tapT = setTimeout(() => mapInfo(e.latlng), 280); });
+map.on('dblclick', () => clearTimeout(tapT));
+async function mapInfo(ll) {
+  const mpp = 156543.03392 * Math.cos(ll.lat * Math.PI / 180) / 2 ** map.getZoom(), radius = Math.max(15, Math.min(120, mpp * 30));
+  let j;
+  try {
+    gCount('nearby');
+    j = ((await gFetch('https://places.googleapis.com/v1/places:searchNearby', { mask: G_INFO.map(f => 'places.' + f).join(),
+      body: { maxResultCount: 1, rankPreference: 'DISTANCE', languageCode: 'en', locationRestriction: { circle: { center: { latitude: ll.lat, longitude: ll.lng }, radius } } } })).places || [])[0];
+  } catch (e) { gFail('places', e); return; }
+  if (!j || !j.location) return;
+  const at = { lat: j.location.latitude, lon: j.location.longitude };
+  const saved = S.places.find(p => (j.id && p.gid === j.id) || (Math.abs(p.lat - at.lat) < 1e-5 && Math.abs(p.lon - at.lon) < 1e-5));
+  if (saved) { gApply(saved, j); await gPhoto(saved); save(); return openDetail(saved.id); }
+  const tmp = { ...at, name: j.displayName?.text || 'Place', cat: gCat(j.types), address: '' }; gApply(tmp, j); await gPhoto(tmp);
+  const extra = { g: tmp.g, gAt: tmp.gAt, hoursAt: tmp.hoursAt, ...(tmp.hours ? { hours: tmp.hours } : {}), ...(tmp.gimg ? { gimg: tmp.gimg } : {}) }; // already looked up: no second request
+  const keep = day => { addPlace({ gid: j.id, name: tmp.name, address: tmp.address, lat: at.lat, lon: at.lon, cat: tmp.cat, extra }, day); drawPlaces(); map.closePopup(); };
+  const days = tripDays(), line = gLine(tmp), hrs = hoursLine(tmp);
+  const box = el('div', { class: 'mapinfo' }, tmp.gimg ? el('img', { src: tmp.gimg, alt: '', referrerpolicy: 'no-referrer' }) : null,
+    el('b', {}, tmp.name), line ? el('span', { class: 'sub' }, line) : null, tmp.address ? el('span', { class: 'sub' }, tmp.address) : null,
+    hrs ? el('span', { class: 'sub' }, hrs) : null, tmp.g.sum ? el('span', { class: 'sub' }, tmp.g.sum) : null,
+    el('div', { class: 'two' }, el('button', { type: 'button', class: 'btn primary', onclick: () => keep(null) }, ic('heart'), 'Wishlist'),
+      el('button', { type: 'button', class: 'btn', disabled: !days.length, onclick: () => actionSheet(`Add ${tmp.name} to…`, days.map(d => ({ icon: 'calendar', label: dayLabel(d), fn: () => keep(d) }))) }, ic('calendar'), 'Add to day')),
+    tmp.g.url ? el('a', { class: 'link', href: tmp.g.url, target: '_blank', rel: 'noopener' }, 'Open in Google Maps') : null);
+  [...box.childNodes].forEach(n => { if (n.nodeType === 3) n.remove(); });
+  L.popup({ maxWidth: 280, minWidth: 240, className: 'mapinfo-pop', autoPanPaddingTopLeft: [20, 90] }).setLatLng([at.lat, at.lon]).setContent(box).openOn(map);
 }
 map.on('dragstart', () => { if (live && following) { following = false; drawLive(); } });
 addEventListener('visibilitychange', async () => { if (live && !document.hidden && (!wakeLock || wakeLock.released)) { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch (e) {} } });
