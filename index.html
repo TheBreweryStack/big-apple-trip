@@ -46,6 +46,12 @@
   </div>
 </section>
 
+<button type="button" class="aifab" id="aiFab" aria-label="Ask the AI helper" hidden><span data-icon="sparkle"></span></button>
+<section class="aipanel" id="aiPanel" aria-label="AI helper" hidden>
+  <div class="h-row"><b>AI helper</b><button type="button" class="link" id="aiClose">Close</button></div>
+  <div class="aimsgs" id="aiMsgs"></div>
+  <form id="aiForm" class="aiform"><input id="aiIn" type="text" maxlength="500" placeholder="Ask about your trip" autocomplete="off" enterkeyhint="send" aria-label="Your question"><button type="submit" class="btn primary" aria-label="Send"><span data-icon="nav"></span></button></form>
+</section>
 <nav class="tabbar" id="tabbar" aria-label="Sections">
   <button type="button" data-tab="today" aria-current="page"><span data-icon="home"></span>Home</button>
   <button type="button" data-tab="plan"><span data-icon="calendar"></span>Plan</button>

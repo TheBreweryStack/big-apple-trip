@@ -435,7 +435,7 @@ document.querySelectorAll('.tabbar button').forEach(b => b.addEventListener('cli
   go(b.dataset.tab);
 }));
 $('#searchOpen').addEventListener('click', () => { prevTab = tab; go('search', { snap: 'full' }); setTimeout(() => $('#q')?.focus(), 350); });
-function rerender() { const vis = document.querySelector('.screen:not([hidden])')?.dataset.screen || tab; if (vis === 'detail') openDetail(selectedId, true); else if (vis !== 'search' && vis !== 'explore' && vis !== 'admin') render(vis); drawPlaces(); drawFriends(); }
+function rerender() { aiFabSync(); const vis = document.querySelector('.screen:not([hidden])')?.dataset.screen || tab; if (vis === 'detail') openDetail(selectedId, true); else if (vis !== 'search' && vis !== 'explore' && vis !== 'admin') render(vis); drawPlaces(); drawFriends(); }
 function render(t) {
   const fn = { today: renderToday, plan: renderPlan, wish: renderWish, explore: renderExplore, me: renderMe, search: renderSearch, admin: renderAdmin }[t];
   if (fn) fn();
@@ -970,7 +970,43 @@ function autoCheck() {
    and the route planner above does the rest. */
 let aiReady = false;
 const aiOn = () => aiReady && !!user && S.settings.ai !== false;
-fetch('api/ai').then(r => r.json()).then(j => { aiReady = !!(j && j.ok); if (aiReady && tab === 'plan') rerender(); }).catch(() => {});
+fetch('api/ai').then(r => r.json()).then(j => { aiReady = !!(j && j.ok); aiFabSync(); if (aiReady && tab === 'plan') rerender(); }).catch(() => {});
+/* the floating AI button: a small chat about the trip. The conversation is kept only while the app is open. */
+const aiChat = [];
+let aiBusy = false;
+function aiFabSync() { const f = $('#aiFab'); if (!f) return; f.hidden = !aiOn(); if (!aiOn()) $('#aiPanel').hidden = true; }
+function tripSummary() {
+  const slim = p => [p.name, p.cat, p.address, p.booked && p.time ? `booked ${p.time}` : p.time].filter(Boolean).join(', ');
+  const days = tripDays().slice(0, 14).map(d => ({ date: d, start: (S.dayStart || {})[d] || '', stops: dayStops(d).slice(0, 12).map(slim) }));
+  return { today: isoToday(), name: S.trip.name, start: S.trip.start, end: S.trip.end, hotel: S.hotel ? `${S.hotel.name}, ${S.hotel.address || ''}` : '',
+    homeCountry: S.settings.country || '', units: `${distUnit()}, °${tempUnit()}`, days, wishlist: S.places.filter(p => !p.day && !p.done).slice(0, 25).map(slim),
+    near: me ? `${me.lat.toFixed(3)},${me.lon.toFixed(3)}` : '' };
+}
+function aiDraw() {
+  const box = $('#aiMsgs'); if (!box) return;
+  const hints = ['What should I not miss?', 'Where should I eat near my hotel?', 'What should I pack?'];
+  box.replaceChildren(...(aiChat.length ? aiChat.map(m => el('div', { class: 'aimsg ' + m.role }, m.text))
+    : [el('p', { class: 'sub' }, 'Ask anything about your trip: what to see, where to eat, how to get around.'),
+      el('div', { class: 'chips wrap' }, hints.map(h => el('button', { type: 'button', class: 'chip', onclick: () => aiAsk(h) }, h)))]),
+    ...(aiBusy ? [el('div', { class: 'aimsg ai wait' }, 'Thinking…')] : []));
+  box.scrollTop = box.scrollHeight;
+}
+async function aiAsk(q) {
+  q = (q || '').trim(); if (!q || aiBusy || !sb) return;
+  aiChat.push({ role: 'user', text: q.slice(0, 1500) }); aiBusy = true; aiDraw();
+  let reply = 'The AI helper is not available right now. Try again in a moment.';
+  try {
+    const { data } = await sb.auth.getSession(); const tok = data.session?.access_token;
+    const r = await fetch('api/ai', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok || ''}` }, body: JSON.stringify({ chat: aiChat.slice(-12), trip: tripSummary() }) });
+    if (r.ok) reply = (await r.json()).reply || reply;
+    else if (r.status === 429) reply = 'The AI helper has reached its free limit for now. Try again in a little while.';
+    else if (r.status === 401) reply = 'Please sign in again to use the AI helper.';
+  } catch (e) { /* offline */ }
+  aiChat.push({ role: 'ai', text: reply }); aiBusy = false; aiDraw();
+}
+$('#aiFab')?.addEventListener('click', () => { const p = $('#aiPanel'); p.hidden = !p.hidden; if (!p.hidden) { aiDraw(); setTimeout(() => $('#aiIn')?.focus(), 100); } });
+$('#aiClose')?.addEventListener('click', () => { $('#aiPanel').hidden = true; });
+$('#aiForm')?.addEventListener('submit', e => { e.preventDefault(); const i = $('#aiIn'), q = i.value; i.value = ''; aiAsk(q); });
 async function aiDay(day, quiet) {
   const stops = dayStops(day); if (!stops.length || !sb) return false;
   const slim = p => ({ id: p.id, name: p.name, kind: p.cat || '', address: p.address || '', booked: !!p.booked, time: p.time && p.booked ? p.time : '' });
@@ -1538,6 +1574,8 @@ function authForm() {
     seg, f('Username', email), f('Password', pass), msg, submit, forgot);
 }
 function showGate(on) {
+  if (on) aiChat.length = 0; // a new person starts with an empty conversation
+  setTimeout(aiFabSync, 0);
   const g = $('#gate');
   if (!g || g.hidden === !on) return;
   g.hidden = !on;
