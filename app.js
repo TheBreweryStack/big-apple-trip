@@ -116,7 +116,7 @@ function load() {
   return blank();
 }
 function save(fromCloud) {
-  if (fromCloud) autoBaseline(); else { S.updated = Date.now(); queueSync(); autoCheck(); }
+  if (fromCloud) autoBaseline(); else { S.updated = Date.now(); queueSync(); autoCheck(); queueShared(); }
   try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Could not save on this device'); }
 }
 
@@ -508,6 +508,7 @@ function archiveCurrent() {
 }
 function finishTrip() {
   const name = S.trip.name || 'Your trip';
+  S.shared = false; // finishing is personal: the group keeps its copy
   archiveCurrent(); save(); go('today'); drawPlaces(); toast(`${name} is complete`);
 }
 // asked on Home once the end date has passed; "Not yet" waits until tomorrow
@@ -523,7 +524,7 @@ function pastList() {
   if (!past.length) return null;
   const open = t => actionSheet(t.trip.name || 'Past trip', [
     { icon: 'calendar', label: curTrip() ? 'Open again (current trip moves to Past trips)' : 'Open again', fn: () => {
-      S.past = S.past.filter(x => x !== t); archiveCurrent();
+      S.shared = false; S.past = S.past.filter(x => x !== t); archiveCurrent();
       S.trip = { ...t.trip, askedOn: isoToday() }; S.hotel = t.hotel; S.places = t.places || []; S.expenses = t.expenses || []; autoBaseline(); save(); go('today'); drawPlaces(); fitAll(); toast('Trip opened again'); } },
     { icon: 'trash', label: 'Delete this trip', fn: () => { (t.places || []).forEach(p => { if (p.file) dropFile(p.file); }); S.past = S.past.filter(x => x !== t); save(); rerender(); toast('Trip deleted'); } }
   ]);
@@ -706,7 +707,7 @@ function renderPlan() {
   const box = document.querySelector('[data-screen=plan]');
   const days = tripDays();
   const addBtn = () => { prevTab = 'plan'; go('search', { snap: 'full' }); };
-  const head = el('div', { class: 'h-row' }, el('div', {}, el('h2', { class: 'title' }, 'Plan'), el('p', { class: 'sub' }, days.length ? `${days.length} days` + (S.trip.name ? ` · ${S.trip.name}` : '') : 'Add your dates to plan by day')),
+  const head = el('div', { class: 'h-row' }, el('div', {}, el('h2', { class: 'title' }, 'Plan'), el('p', { class: 'sub' }, (days.length ? `${days.length} days` + (S.trip.name ? ` · ${S.trip.name}` : '') : 'Add your dates to plan by day') + (S.shared && group ? ` · shared with ${group.name}` : ''))),
     el('button', { type: 'button', class: 'btn primary', style: 'min-height:40px;padding:0 14px', onclick: addBtn }, ic('plus'), 'Add'));
   if (!days.length) {
     box.replaceChildren(head, planSeg('plan'), el('div', { class: 'empty' }, el('div', { class: 'big' }, ic('calendar')), el('h3', {}, 'When are you going?'),
@@ -1942,6 +1943,72 @@ function friendList() {
 /* ---------- trip group: live location, visible only to people in the same group ---------- */
 let group = null, members = [], groupErr = '', groupT = null, sharing = false, lastSent = null;
 const shownFriends = () => members.filter(m => !m.me && m.sharing && m.lat != null).map(m => { const t = Date.parse(m.at) || Date.now(); return { name: m.name, lat: m.lat, lon: m.lon, t, stale: Date.now() - t > 5 * 60000 }; });
+/* ---------- shared plan ("Plan together") ----------
+   With the switch on, the trip, hotel, places, day times and expenses live in one copy for the whole group
+   (supabase/shared-trip.sql). Every change is sent with the version it started from; if a friend saved in between,
+   the two are merged (their plan, plus whatever was added here) and sent again. Settings and past trips stay personal. */
+var sharedReady = false; // set at start-up, like autoReady
+let sharedT = null, sharedLast = '', sharedBusy = false;
+const sharedDoc = () => ({ trip: { name: S.trip.name, start: S.trip.start, end: S.trip.end }, hotel: S.hotel, places: S.places, expenses: S.expenses || [], dayStart: S.dayStart || {}, dayEnd: S.dayEnd || {} });
+const sharedIds = d => [...(d.places || []), ...(d.expenses || [])].map(x => x.id);
+const typing = () => !!document.activeElement?.matches?.('input,textarea,select');
+function applyShared(d, rev) {
+  S.trip = { name: '', start: '', end: '', ...(d.trip || {}), askedOn: S.trip.askedOn };
+  S.hotel = d.hotel || null; S.places = d.places || []; S.expenses = d.expenses || []; S.dayStart = d.dayStart || {}; S.dayEnd = d.dayEnd || {};
+  S.sharedRev = rev; S.sharedIds = sharedIds(d); sharedLast = JSON.stringify(sharedDoc());
+  save(true); queueSync();
+  if (!typing()) { rerender(); if (tab === 'plan' && !selectedId) drawDayRoute(); if (!document.querySelector('[data-screen=budget]').hidden) renderBudget(); }
+}
+// their plan, plus anything added here since the last version both sides had
+function mergeShared(remote, local) {
+  const base = new Set(S.sharedIds || []);
+  const mix = (r, l) => { const have = new Set((r || []).map(x => x.id)); return (r || []).concat((l || []).filter(x => !have.has(x.id) && !base.has(x.id))); };
+  return { ...remote, places: mix(remote.places, local.places), expenses: mix(remote.expenses, local.expenses) };
+}
+function queueShared() {
+  if (!sharedReady || !S.shared || !sb || !user || !group) return;
+  if (JSON.stringify(sharedDoc()) === sharedLast) return; // nothing in the shared part changed
+  clearTimeout(sharedT); sharedT = setTimeout(pushShared, 1500);
+}
+async function pushShared(again) {
+  clearTimeout(sharedT); sharedT = null;
+  if (!S.shared || !sb || !user || !group || sharedBusy) return;
+  sharedBusy = true;
+  try {
+    const doc = sharedDoc(), sent = JSON.stringify(doc);
+    const { data, error } = await sb.rpc('trip_shared_set', { new_data: doc, base_rev: S.sharedRev || 0 });
+    if (error) { if (/does not exist|not find|PGRST202/i.test(error.message + error.code)) { S.shared = false; save(); toast('Shared plans are not switched on yet'); rerender(); } else sharedT = setTimeout(pushShared, 15000); return; }
+    if (data.conflict) {
+      sharedBusy = false;
+      applyShared(mergeShared(data.data || {}, doc), data.rev); sharedLast = JSON.stringify(data.data || {});
+      if (!again) { toast('Your group changed the plan too. Both sets of changes are kept.'); return pushShared(true); }
+      return;
+    }
+    S.sharedRev = data.rev; S.sharedIds = sharedIds(doc); sharedLast = sent; save(true); queueSync();
+    if (JSON.stringify(sharedDoc()) !== sent) queueShared(); // edited again while saving
+  } finally { sharedBusy = false; }
+}
+async function pullShared() {
+  if (!S.shared || !sb || !user || !group || sharedBusy || sharedT) return;
+  const { data, error } = await sb.rpc('trip_shared_get');
+  if (error || !data || sharedT || sharedBusy) return;
+  if (data.rev !== S.sharedRev) { applyShared(data.data || {}, data.rev); if (data.by && !typing()) toast(`${cap(data.by)} updated the plan`); }
+}
+async function setShared(on) {
+  if (!on) { S.shared = false; save(); rerender(); toast('This plan is yours alone again. The group keeps its copy.'); return; }
+  const { data, error } = await sb.rpc('trip_shared_get');
+  if (error) { toast(/does not exist|not find|PGRST202/i.test(error.message + error.code) ? 'Shared plans are not switched on yet. The app owner needs to finish the setup.' : 'Could not reach your group. Try again.'); rerender(); return; }
+  const start = (rev, mine) => { S.shared = true; S.sharedRev = rev; S.sharedIds = mine ? [] : S.sharedIds; sharedLast = ''; save(); rerender(); };
+  const theirs = data && data.data && ((data.data.places || []).length || (data.data.trip || {}).start || data.data.hotel);
+  if (!theirs) { start(data ? data.rev : 0, true); toast(`Your plan is now shared with ${group.name}`); return; }
+  const useTheirs = () => { archiveCurrent(); S.shared = true; applyShared(data.data, data.rev); toast(`You are now planning with ${group.name}`); };
+  if (!curTrip()) return useTheirs();
+  actionSheet(`${group.name} already has a shared plan`, [
+    { icon: 'users', label: "Use the group's plan (mine moves to Past trips)", fn: useTheirs },
+    { icon: 'upload', label: 'Replace it with my plan', fn: () => { start(data.rev, true); toast(`Your plan is now shared with ${group.name}`); } }
+  ]);
+  rerender();
+}
 function applyGroup(d) {
   group = d && d.group; members = ((d && d.members) || []).map(m => ({ ...m, name: cap(m.name) }));
   const mine = members.find(m => m.me); sharing = !!(mine && mine.sharing);
@@ -1953,6 +2020,8 @@ async function loadGroup(quiet) {
   if (error) { groupErr = /does not exist|not find|PGRST202/i.test(error.message + error.code) ? 'setup' : 'offline'; if (!quiet) rerender(); return; }
   const before = JSON.stringify([group, members]);
   groupErr = ''; applyGroup(data);
+  if (S.shared && !group) { S.shared = false; save(); } // left or removed from the group: keep a private copy
+  if (S.shared) pullShared();
   if (sharing && watchId == null) startLocation(); // keep sharing after a reload
   if (before !== JSON.stringify([group, members]) && (tab === 'me' || tab === 'today') && !document.activeElement?.matches?.('input,textarea,select')) rerender();
 }
@@ -2005,6 +2074,8 @@ function groupCard() {
     el('div', { class: 'h-row' }, el('h3', { class: 'sec' }, group.name), el('span', { class: 'tag' }, ic('users'), `${members.length}`)),
     el('div', { class: 'codebox' }, el('div', {}, el('span', { class: 'sub' }, 'Group code'), el('b', {}, pretty)),
       el('button', { type: 'button', class: 'btn', onclick: () => { if (navigator.share) navigator.share({ title: 'Trailhead group', text: invite }).catch(() => {}); else navigator.clipboard?.writeText(invite).then(() => toast('Invite copied'), () => toast(pretty)); } }, ic('share'), 'Invite')),
+    el('label', { class: 'switch' }, 'Plan together', el('input', { type: 'checkbox', checked: !!S.shared, onchange: e => setShared(e.target.checked) })),
+    el('p', { class: 'sub' }, S.shared ? 'On. Everyone in the group who switches this on sees and edits the same plan and expenses.' : 'Off. Your plan is only yours. Switch on to plan one trip with the whole group.'),
     el('label', { class: 'switch' }, 'Share my live location with this group', sw),
     el('p', { class: 'sub' }, sharing ? 'On. Your group sees you while the app is open. Switch it off and your position is erased.' : 'Off. Nobody can see where you are.'),
     el('div', { class: 'list' }, members.map(m => {
@@ -2162,11 +2233,12 @@ function exportBackup() {
 }
 async function importBackup(e) {
   const f = e.target.files[0]; if (!f) return;
-  try { const j = JSON.parse(await f.text()); if (!Array.isArray(j.places)) throw 0; S = Object.assign(blank(), j); autoBaseline(); save(); go('today'); fitAll(); toast('Backup loaded'); }
+  try { const j = JSON.parse(await f.text()); if (!Array.isArray(j.places)) throw 0; S = Object.assign(blank(), j); S.shared = false; autoBaseline(); save(); go('today'); fitAll(); toast('Backup loaded'); }
   catch (err) { toast('That file is not a trip backup'); }
   e.target.value = '';
 }
 function loadSample() {
+  S.shared = false; // never push the sample over a group's plan
   const t = new Date(); t.setDate(t.getDate() + 10);
   const d = n => { const x = new Date(t); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); };
   S.trip = { name: 'New York, sample trip', start: d(0), end: d(3) };
@@ -2213,7 +2285,7 @@ if (sb) {
   } catch (e) {}
 })();
 setSnap(DESKTOP() ? 'mid' : 'mid', false);
-autoReady = true; autoBaseline();
+autoReady = true; autoBaseline(); sharedReady = true; sharedLast = S.shared ? JSON.stringify(sharedDoc()) : '';
 go('today');
 drawFriends();
 fitAll();
